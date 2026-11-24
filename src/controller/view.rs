@@ -77,8 +77,9 @@ pub fn tops(t: &Tree, sel: &BTreeSet<u32>) -> Vec<u32> {
         .collect()
 }
 
-/// What a row's state is, in words, and whether it warns.
-fn tag(t: &Tree, n: u32, scanning: bool) -> (&'static str, i32) {
+/// What a row's state is, in words, and whether it warns. The command line's `note` says the
+/// same words (`cli.rs`, never scanning there).
+pub(crate) fn tag(t: &Tree, n: u32, scanning: bool) -> (&'static str, i32) {
     let x = t.node(n);
     if x.has(tree::NO_ACCESS) {
         ("no access", 1)

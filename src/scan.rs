@@ -82,22 +82,32 @@ impl Scan {
 /// A path as the app keeps it: absolute, `..` resolved, no trailing separator (a drive root
 /// keeps its own: `C:\`).
 pub fn normalize(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    // Worked on the UTF-16 units throughout, never on a lossy string: a name Rust cannot spell (a
+    // lone surrogate) keeps its exact units, through a verbatim root too (SPACE-CLI-12).
+    let bs = u16::from(b'\\');
+    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let drive = |v: &[u16]| v.len() == 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
+    let root_of = |v: &[u16]| PathBuf::from(format!("{}:\\", (v[0] as u8 as char).to_ascii_uppercase()));
     // `C:` alone is "the current folder on C:" to Windows; typed, it means the drive.
-    let raw = path.as_os_str().to_string_lossy();
-    let b = raw.as_bytes();
-    if b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
-        return PathBuf::from(format!("{}\\", raw.to_ascii_uppercase()));
+    let given: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if drive(&given) {
+        return root_of(&given);
     }
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = abs.as_os_str().to_string_lossy().replace('/', "\\");
-    let s = s.strip_prefix("\\\\?\\UNC\\").map(|r| format!("\\\\{r}")).unwrap_or(s);
-    let s = s.strip_prefix("\\\\?\\").map(str::to_string).unwrap_or(s);
-    let t = s.trim_end_matches('\\');
-    if t.len() == 2 && t.ends_with(':') {
-        return PathBuf::from(format!("{}\\", t.to_ascii_uppercase()));
+    let mut s: Vec<u16> = abs.as_os_str().encode_wide().map(|c| if c == u16::from(b'/') { bs } else { c }).collect();
+    if s.starts_with(&w("\\\\?\\UNC\\")) {
+        s = [w("\\\\"), s[8..].to_vec()].concat();
+    } else if s.starts_with(&w("\\\\?\\")) {
+        s.drain(..4);
     }
-    // Keep the exact units when nothing had to change (a name Rust cannot spell).
-    if t == abs.as_os_str().to_string_lossy() { abs } else { PathBuf::from(t) }
+    while s.last() == Some(&bs) {
+        s.pop();
+    }
+    if drive(&s) {
+        return root_of(&s);
+    }
+    PathBuf::from(std::ffi::OsString::from_wide(&s))
 }
 
 /// UTF-16 path to its `\\?\` form (long paths, nothing reinterpreted on the way).
@@ -581,9 +591,16 @@ fn run(tree: Arc<RwLock<Tree>>, starts: Vec<u32>, fresh: bool, notify: Arc<dyn F
     std::thread::spawn(move || {
         let mut root_path = tree.read().unwrap().root_path.clone();
         // A file given as what to scan (typed, dropped, on the command line) stands for its
-        // folder. Asked here, off the UI thread: on an unreachable share this waits ~21 s.
+        // folder. Asked here, off the UI thread: on an unreachable share this waits ~21 s. Asked
+        // through the root's verbatim form, as the walk reads it: a folder whose name ends in a
+        // dot or a space (VibeSpace-cli.exe hands one over exactly) is never mistaken for a file
+        // beside it named without them (SPACE-CLI-1).
+        let verbatim = {
+            use std::os::windows::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_wide(&long(&tree.read().unwrap().path_units(0))))
+        };
         if fresh
-            && std::fs::metadata(&root_path).is_ok_and(|m| m.is_file())
+            && std::fs::metadata(&verbatim).is_ok_and(|m| m.is_file())
             && let Some(parent) = root_path.parent()
         {
             root_path = normalize(parent);

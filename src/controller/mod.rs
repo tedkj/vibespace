@@ -31,6 +31,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 pub use moving::wrap_path;
 pub use view::{FileModel, TreeModel, View};
+pub(crate) use view::tag;
 
 /// The shell calls that leave the app (a test puts its own in).
 pub trait Shell: Send + Sync {

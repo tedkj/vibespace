@@ -2,6 +2,7 @@
 //! one small exe, no runtime beside it.
 
 pub mod check;
+pub mod cli;
 pub mod controller;
 pub mod csvformat;
 pub mod drives;
