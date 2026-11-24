@@ -23,5 +23,5 @@ fn main() {
         SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    std::process::exit(vibespace::cli::run(&args, &vibespace::cli::Services::real()));
+    std::process::exit(vibespace::cli::run(&args, vibespace::cli::Services::real));
 }

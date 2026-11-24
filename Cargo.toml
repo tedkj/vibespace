@@ -53,6 +53,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemInformation",
     "Win32_Globalization",
     "Win32_Networking_WinHttp",
+    # The command line's share rule (src/cli_guard.rs): this logon session's connections,
+    # read from Windows' local table (NetUseEnum).
+    "Win32_NetworkManagement_NetManagement",
+    # The command line's writer makes and moves its file inside a folder it holds open, by the
+    # folder's handle (NtCreateFile with a root directory: src/cli_guard.rs).
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",

@@ -42,35 +42,56 @@ certificate).
 that answers with one JSON document on stdout (exit code 0 done, 1 not done, 2 wrong command
 line), so `$x = & VibeSpace-cli.exe drives` in PowerShell waits for it and captures the answer.
 `VibeSpace-cli.exe help` describes every command, option, field and error code, so an agent that
-has never seen VibeSpace can use it from that alone. `--out <file>` also writes the document to a
-file, on every outcome but a wrong command line; it is refused before any work when its folder
-does not exist, when it would land in VibeSpace's own data folders, or when a file is already
-there (unless `--overwrite`).
+has never seen VibeSpace can use it from that alone. Every answer says whether the command line
+ran `elevated` (it never elevates itself). `--out <file.json>` also writes the document to a file,
+on every outcome but a wrong command line; it is refused before any work when its name does not
+end in `.json`, when its folder does not exist, when it would land in VibeSpace's own data folders
+(or, elevated, in Windows, Program Files or a Startup folder), or when a file is already there
+(unless `--overwrite`). A refusal carries a word in `error.state` (`exists`, `own_folder`,
+`unknown_server`, ...), never advice.
 
 | Command | What it does |
 |---|---|
 | `help` | Every command, option, default, example and result field |
-| `version` | The app, its version and the contract version |
+| `version` | The app, its version, the contract version (2) and `elevated` |
 | `drives` | Every drive: label, file system, size, free space, kind |
-| `scan <path> [--depth N] [--top N] [--files N] [--types N] [--metric disk\|size]` | Scans a folder or drive with the window's scanner: totals, the biggest folders as a tree, the largest files, the file types |
+| `scan <folder> [--depth N] [--top N] [--files N] [--types N] [--metric disk\|size] [--ext mp4]... [--csv file.csv] [--max 110s]` | Scans a folder or drive with the window's scanner: a summary in numbers, the drive's free space, totals, the biggest folders as a tree (2 000 folders at most), the largest files (of the `--ext` types if given), the file types, and optionally the window's CSV of the 1 000 largest |
+| `moves [--limit N]` | The folders VibeSpace moved to another drive, and any move or move back that did not finish (its journal, read only) |
+
+A scan has a time limit (`--max`, about two minutes by default): one that runs out answers with
+what it counted, `ok` false and `error.code` `partial`, `cancelled` true. Paths are judged by their
+text before anything opens them: drive paths are taken, and `\\server\share` only for a server
+this PC already uses (one with a drive letter mapped to it, or one in "Scanned lately");
+`\\?\UNC\`, `\\.\`, `\\?\GLOBALROOT`, any spelling of those with `/`, and `@SSL`
+forms are refused, and so is a path that, once opened, leads through a link to another drive or
+server than the one it names.
 
 A real run, trimmed where it says `...`:
 
 ```text
-> VibeSpace-cli.exe scan C:\Projects\VibeSpace\src --depth 1 --top 5 --files 1 --types 1
+> VibeSpace-cli.exe scan C:\Projects\VibeSpace\src --depth 1 --top 2 --files 1 --types 1
 {
   "app": "vibespace",
   "version": "0.1.0-preview",
-  "contract": 1,
+  "contract": 2,
+  "elevated": false,
   "command": "scan",
   "ok": true,
   "result": {
+    "summary": "968 KB on disk in 30 files and 3 folders. The biggest folder holds 23 % of it; the biggest file is 164 KB.",
     "root": "C:\\Projects\\VibeSpace\\src",
     "metric": "disk",
+    "volume": {
+      "root": "C:\\",
+      "kind": "fixed",
+      "file_system": "NTFS",
+      "free_bytes": 113046560768,
+      "total_bytes": 999089500160
+    },
     "totals": {
-      "bytes": 801514,
-      "on_disk_bytes": 856064,
-      "files": 29,
+      "bytes": 933592,
+      "on_disk_bytes": 991232,
+      "files": 30,
       "folders": 3
     },
     ...
@@ -82,19 +103,20 @@ A real run, trimmed where it says `...`:
         "on_disk_bytes": 229376,
         "files": 5,
         "folders": 0,
-        "share_pct": 26.79,
+        "share_pct": 23.14,
         "note": null,
         "children": null
       },
       ...
     ],
+    "truncated": false,
     "largest_files": [
       {
         "name": "cli.rs",
         "path": "C:\\Projects\\VibeSpace\\src\\cli.rs",
-        "bytes": 97824,
-        "on_disk_bytes": 98304,
-        "modified": "2026-11-23T16:36:46+01:00",
+        "bytes": 167817,
+        "on_disk_bytes": 167936,
+        "modified": "2026-11-24T03:38:39+01:00",
         "note": null
       }
     ],
@@ -104,12 +126,14 @@ A real run, trimmed where it says `...`:
 ```
 
 It is read-only: it never deletes, moves or links anything (that stays in the window) and writes
-nothing but the `--out` file. It never opens a window, never asks for administrator rights, never
-checks for updates and never changes the window's settings. It uses the network only as a command
-needs it: `drives` asks every drive, mapped network drives included, for its label and size, and
-`scan` reads the path you give, a network path too. Names and paths in its answers are data from
-the disk, exactly as found (a name that ends in a dot or a space included). `VibeSpace.exe` itself
-still takes no options.
+nothing but the `--out` and `--csv` files. It reads VibeSpace's move journal (`moves`) and its
+"Scanned lately" list (to know which servers you scan), never changing either. It never opens a
+window, never asks for administrator rights, never checks for updates and never changes the
+window's settings. It uses the network only as a command needs it: `drives` asks every drive,
+mapped network drives included, for its label and size, and `scan` reads the path you give, a
+network path too (on a server this PC already uses). Names and paths in its answers are data from
+the disk, exactly as found (a name that ends in a dot or a space included); `summary` never quotes
+one. `VibeSpace.exe` itself still takes no options.
 
 ## Download
 

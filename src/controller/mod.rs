@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 pub use moving::wrap_path;
 pub use view::{FileModel, TreeModel, View};
 pub(crate) use view::tag;
+/// The window's "Save the 1 000 largest as CSV", for the command line's `--csv`.
+pub(crate) use actions::{CSV_TOP, csv};
 
 /// The shell calls that leave the app (a test puts its own in).
 pub trait Shell: Send + Sync {

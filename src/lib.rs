@@ -3,6 +3,8 @@
 
 pub mod check;
 pub mod cli;
+pub mod cli_core;
+pub mod cli_guard;
 pub mod controller;
 pub mod csvformat;
 pub mod drives;
