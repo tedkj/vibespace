@@ -341,15 +341,21 @@ fn parse(buf: &[u64], class: i32, out: &mut Listing) -> bool {
 // ---------- the volume ----------
 
 /// The drive under `path`: its file system, whether it is a network drive, its free space.
+/// Asked through the path's verbatim form, as the walk reads the folder (A-Space-1): in plain
+/// text Windows drops a name's trailing dot or space, so a real `j.` beside a junction `j` would
+/// get `j`'s target's facts. The root it finds is kept and asked in its plain form, as before.
 pub fn volume(path: &Path) -> Volume {
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW};
-    let p = crate::host::wide_path(path);
+    let p = with_nul(&long(&path.as_os_str().encode_wide().collect::<Vec<u16>>()));
     let mut root = vec![0u16; 1024];
     let mut v = Volume::default();
     unsafe {
         if GetVolumePathNameW(p.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0 {
             let len = root.iter().position(|&c| c == 0).unwrap_or(0);
-            root.truncate(len + 1);
+            root = plain_root(&root[..len]);
+            let len = root.len();
+            root.push(0);
             v.root = String::from_utf16_lossy(&root[..len]);
             let kind = GetDriveTypeW(root.as_ptr());
             v.remote = kind == 4; // DRIVE_REMOTE
@@ -371,6 +377,19 @@ pub fn volume(path: &Path) -> Volume {
         }
     }
     v
+}
+
+/// A volume root `GetVolumePathNameW` gave for a verbatim path in its plain form: `\\?\C:\` is
+/// `C:\`, `\\?\UNC\server\share\` is `\\server\share\`; anything else as it is.
+fn plain_root(r: &[u16]) -> Vec<u16> {
+    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    if r.starts_with(&w("\\\\?\\UNC\\")) {
+        [w("\\\\"), r[8..].to_vec()].concat()
+    } else if r.starts_with(&w("\\\\?\\")) && r.len() >= 6 && r[5] == u16::from(b':') {
+        r[4..].to_vec()
+    } else {
+        r.to_vec()
+    }
 }
 
 /// Hard links are counted once on local NTFS and ReFS. Elsewhere ids are not trusted: a

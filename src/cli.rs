@@ -13,9 +13,11 @@
 //! the panic document; `cli_guard`: the path rule and the writers). This file is VibeSpace's
 //! commands, their bodies and their sentences.
 //!
-//! What it reads of the app's own data, read-only: the move journal (`relocate::journal`'s own
-//! reader, never its lock), and prefs.json's `recent` list, only to know which servers the person
-//! scans (a share path elsewhere is refused before anything opens it: `cli_guard`, rule F13).
+//! What it reads of the app's own data, read-only: the move journal (its folder held as the app's
+//! own through `cli_guard::own_folder`, each file opened as itself and judged by the window's own
+//! parser: `read_moves`; never the window's reader, never its lock), and prefs.json's `recent`
+//! list, only to know which servers the person scans (a share path elsewhere is refused before
+//! anything opens it: `cli_guard`, rule F13).
 //!
 //! VibeSpace-cli.exe's `main` (src/bin/vibespace-cli.rs) hands over its arguments and the real
 //! services (`Services::real`) and exits with the code `run` gives back; the tests hand over fakes.
@@ -25,9 +27,9 @@
 //! and `lossy`.
 
 use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, Opt, Outcome, Type, lossy, lossy_os, pct};
-use crate::cli_guard::{self as guard, Checked, Places, Protected, Refusal};
+use crate::cli_guard::{self as guard, AtError, Checked, Places, Protected, ReadRefusal, Refusal, WalkRefusal};
 use crate::drives::{Drive, Info, Kind};
-use crate::relocate::journal::{Journal, Phase, Record, Unreadable as BadJournal};
+use crate::relocate::journal::{MAX_JOURNAL, Phase, Record, Unreadable as BadJournal, parse as parse_journal};
 use crate::scan::Done;
 use crate::tree::{self, Metric, NONE, Tree};
 use serde::{Deserialize, Serialize};
@@ -64,6 +66,9 @@ pub const TREE_ROWS: usize = 2000;
 const EXT_MAX: usize = 32;
 /// `moves --limit`: default and ceiling.
 const MOVES_LIMIT: u32 = 50;
+/// The most entries of the move journal folder looked at (the guard's own prune ceiling): the
+/// window keeps one file per move, so a folder holding more is not one it keeps, and is not read.
+const JOURNAL_ENTRIES: usize = 100_000;
 /// The most of prefs.json read (the window's own is a few hundred bytes) and of its `recent`
 /// entries looked at (the window keeps 8).
 const PREFS_CAP: u64 = 1 << 20;
@@ -136,7 +141,7 @@ const MOVES: Cmd = Cmd {
     purpose: "List the folders VibeSpace moved to another drive (its move journal), and any move or move back that did not finish. Read-only: it never finishes, puts back or forgets a move (the window does that).",
     options: &[core::limit(1, 1000, MOVES_LIMIT as u64, "How many moves, and how many unreadable journal files, are listed at most.")],
     examples: &["moves", "moves --limit 10 --out moves.json"],
-    result: "summary (counts in plain words), moves [ { id, state, phase, folder, target, files, bytes, started } ] (moves not finished first, then the newest), moves_total, unreadable [ { file, why } ] (journal files that could not be read as one: file is the file's name in the journal folder; why is too_big, not_a_journal, bad_id, bad_path, bad_permissions, name_differs or unreadable), unreadable_total, more (true when either list was cut at --limit). state is moved, move_unfinished or move_back_unfinished; phase is the journal's step: copying, aside, linking, removing, done, back_copying, back_aside or back_swapped. Both are what the journal says on disk now, not whether a VibeSpace window is acting on that move at this moment. folder is the moved folder's own path (a link to target once moved). started is local time with its offset.",
+    result: "summary (counts in plain words), moves [ { id, state, phase, folder, target, files, bytes, started } ] (moves not finished first, then the newest), moves_total, unreadable [ { file, why } ] (journal files that could not be read as one: file is the file's name in the journal folder; why is too_big, not_a_journal, bad_id, bad_path, bad_permissions, name_differs, link (a symbolic link, a junction or another name of a file: never read), not_a_file (a folder, an online-only file or another kind of entry: never opened) or unreadable), unreadable_total, more (true when either list was cut at --limit). state is moved, move_unfinished or move_back_unfinished; phase is the journal's step: copying, aside, linking, removing, done, back_copying, back_aside or back_swapped. Both are what the journal says on disk now, not whether a VibeSpace window is acting on that move at this moment. folder is the moved folder's own path (a link to target once moved). started is local time with its offset. The journal folder is read only as VibeSpace's own folder on this PC: when it, or VibeSpace's data folder it is in, is a link (link), on a share (network), online only (placeholder) or otherwise not a plain folder, or holds more than 100 000 entries (too_big), nothing in it is read and the command answers with that error (refused). No journal folder at all is no move.",
     ..Cmd::EMPTY
 };
 
@@ -150,8 +155,10 @@ pub static APP: core::App = core::App {
     internal: INTERNAL,
     servers: "with no drive letter mapped to it that VibeSpace has not scanned lately",
     commands: &[core::HELP, core::VERSION, DRIVES, SCAN, MOVES],
-    // A scan stopped at --max; every other word VibeSpace says is core's (the guard's refusals).
-    states: &["time_limit"],
+    // A scan stopped at --max; the guard's words for a move journal folder not read (`read_moves`:
+    // `link` and `too_big` are core's, the others the walk's, `cli_guard::WALK_STATES`); every
+    // other word VibeSpace says is core's (the guard's refusals).
+    states: &["time_limit", "link", "too_big", "network", "odd_name", "placeholder", "too_deep"],
     notes: &[
         "Read-only: VibeSpace's command line never deletes, moves, links or changes anything on disk but the --out and --csv files. Deleting, Move to another drive and Move back are in the window only. It reads VibeSpace's move journal (moves) and its \"Scanned lately\" list (to know which servers you scan), never changing either.",
         "It never opens a window, dialog or tray icon, never asks for administrator rights and never changes the window's settings. Network traffic only as the command needs it: drives asks every drive, mapped network drives included, for its label and size, and scan reads the path you give, a network path too (on a server with a drive letter mapped to it, or one in \"Scanned lately\"). No update or release-list check.",
@@ -166,6 +173,10 @@ pub static APP: core::App = core::App {
 pub type ScanFn = Box<dyn Fn(&Path, Duration) -> (Arc<RwLock<Tree>>, Done)>;
 /// An output file written whole or not at all (path, bytes, may replace, protected folders).
 pub type WriteFn = Box<core::Writer>;
+/// The move journal's records and the files that could not be read as one (`read_moves`).
+pub type Journals = (Vec<Record>, Vec<BadJournal>);
+/// The move journal as it is on disk, or why it was not read at all.
+pub type MovesFn = Box<dyn Fn() -> Result<Journals, NotRead>>;
 
 /// What the commands use from the outside world: the real ones in `main`, fakes in the tests.
 pub struct Services {
@@ -195,8 +206,9 @@ pub struct Services {
     pub remembered: Box<dyn Fn() -> Vec<String>>,
     /// The servers of this logon session's connections (`cli_guard::session_servers`).
     pub connected: Box<dyn Fn() -> Vec<String>>,
-    /// The move journal as it is on disk (`Journal::read_all`, never its lock).
-    pub moves: Box<dyn Fn() -> (Vec<Record>, Vec<BadJournal>)>,
+    /// The move journal as it is on disk (`read_moves`, never the window's reader or its lock),
+    /// or why it was not read at all.
+    pub moves: MovesFn,
     /// The user's list separator and decimal sign for `--csv` (`host::csv_format`).
     pub csv_format: Box<dyn Fn() -> crate::csvformat::CsvFormat>,
 }
@@ -204,7 +216,7 @@ pub struct Services {
 impl Services {
     pub fn real() -> Services {
         let p = folders();
-        let (prefs, moves) = (p.config.join("prefs.json"), p.local_data.join("moves"));
+        let (prefs, local) = (p.config.join("prefs.json"), p.local_data.clone());
         Services {
             drives: Box::new(crate::drives::list),
             drive_info: Arc::new(crate::drives::info),
@@ -217,7 +229,7 @@ impl Services {
             protect_system: guard::elevation() != Some(false),
             remembered: Box::new(move || recent_servers(&prefs)),
             connected: Box::new(guard::session_servers),
-            moves: Box::new(move || Journal::new(moves.clone()).read_all()),
+            moves: Box::new(move || read_moves(&local)),
             csv_format: Box::new(crate::host::csv_format),
         }
     }
@@ -492,7 +504,10 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         #[cfg(feature = "dev-hooks")]
         _ if std::env::var("VIBESPACE_DEV_PANIC").as_deref() == Ok("body") => panic!("a panic in the body asked for by VIBESPACE_DEV_PANIC"),
         Command::Drives => Outcome::ok(Res::Drives(drives(s))),
-        Command::Moves(a) => Outcome::ok(Res::Moves(moves(&a, s))),
+        Command::Moves(a) => match moves(&a, s) {
+            Ok(r) => Outcome::ok(Res::Moves(r)),
+            Err(n) => Outcome::fail(not_read(n)),
+        },
         Command::Scan(a) => scan(&a, s, call),
         // `cli_core` answers these itself.
         Command::Help | Command::Version => Outcome { result: None, error: None },
@@ -1127,15 +1142,154 @@ pub fn why_word(why: &str) -> &'static str {
         "bad_permissions"
     } else if why.starts_with("its name and its id differ") {
         "name_differs"
+    } else if why == WHY_LINK {
+        "link"
+    } else if why == WHY_NOT_A_FILE {
+        "not_a_file"
     } else {
         "unreadable"
     }
 }
 
-/// The move journal, read only (`Journal::read_all`: never renamed, removed or locked): the moves
-/// not finished first, then the newest; at most `--limit` of each list.
-fn moves(a: &MovesArgs, s: &Services) -> MovesResult {
-    let (mut records, bad) = (s.moves)();
+/// `read_moves`' own reasons for a file it did not read (`why_word` turns them into words).
+const WHY_LINK: &str = "it is a link or another name of a file, never read";
+const WHY_NOT_A_FILE: &str = "it is not a plain file, never opened";
+
+/// Why the move journal was not read at all (`read_moves`).
+#[derive(Debug, PartialEq)]
+pub enum NotRead {
+    /// The guard refused the journal folder or a folder on its way (its word: `link`, `network`,
+    /// `placeholder`, `not_a_folder`, ...), with Windows' error code for `unknown_folder`.
+    Refused(&'static str, Option<u32>),
+    /// More than JOURNAL_ENTRIES entries: no folder the window keeps.
+    TooMany,
+    /// Windows refused to list it (its error code).
+    Io(Option<i32>),
+}
+
+/// The move journal as `moves` reads it, through the family's guard (B-Space-1), never through
+/// the window's reader (`Journal::read_all` lists and opens by path, following a link at `moves`
+/// or at a file in it). The folder `moves` is held from the drive down as the app's own
+/// (`cli_guard::own_folder` with VibeSpace's data folder itself as `data`; never made: none is no
+/// journal), so a link from the data folder down, a share or a placeholder means nothing is read
+/// (`NotRead`). Then one listing; each `*.json` in it is judged by its entry first (a link of any
+/// kind, or anything but a plain file, is never opened), opened as itself through the held folder
+/// (`open_at`), refused unread when it has another name (a hard link: its bytes are some other
+/// file's too), and read at most MAX_JOURNAL and one byte for the window's own parser to judge.
+/// The folder is held only while this runs.
+pub fn read_moves(local_data: &Path) -> Result<Journals, NotRead> {
+    use std::io::Read;
+    let own = match guard::own_folder(local_data, &["moves"], false) {
+        Ok(o) => o,
+        Err(WalkRefusal::Missing { .. }) => return Ok((Vec::new(), Vec::new())),
+        Err(r) => return Err(NotRead::Refused(r.word(), r.os_error())),
+    };
+    let listing = own.list(JOURNAL_ENTRIES).map_err(|e| match e {
+        AtError::Io(e) => NotRead::Io(e.raw_os_error()),
+        e => NotRead::Refused(e.word(), None),
+    })?;
+    if listing.cut {
+        return Err(NotRead::TooMany);
+    }
+    let (mut out, mut bad) = (Vec::new(), Vec::new());
+    for e in &listing.entries {
+        let name = Path::new(&e.name);
+        if name.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let not = |why: &str| BadJournal { file: PathBuf::from(&e.name), why: why.into() };
+        if e.is_link() {
+            bad.push(not(WHY_LINK));
+            continue;
+        }
+        if !e.is_plain_file() {
+            bad.push(not(WHY_NOT_A_FILE));
+            continue;
+        }
+        let mut f = match guard::open_at(own.held(), &e.name) {
+            Ok(f) => f,
+            // Gone since the listing (a move put back meanwhile): no journal.
+            Err(ReadRefusal::Missing) => continue,
+            Err(ReadRefusal::Link) => {
+                bad.push(not(WHY_LINK));
+                continue;
+            }
+            Err(ReadRefusal::NotAFile | ReadRefusal::Device) => {
+                bad.push(not(WHY_NOT_A_FILE));
+                continue;
+            }
+            Err(_) => {
+                bad.push(not("unreadable"));
+                continue;
+            }
+        };
+        match names_of(&f) {
+            Some(1) => {}
+            Some(_) => {
+                bad.push(not(WHY_LINK));
+                continue;
+            }
+            None => {
+                bad.push(not("unreadable"));
+                continue;
+            }
+        }
+        let mut b = Vec::new();
+        let read = (&mut f).take(MAX_JOURNAL + 1).read_to_end(&mut b);
+        drop(f);
+        if read.is_err() {
+            bad.push(not("unreadable"));
+            continue;
+        }
+        match parse_journal(&b) {
+            Ok(r) if name.file_stem().is_some_and(|s| s.to_string_lossy() == r.id) => out.push(r),
+            Ok(_) => bad.push(not("its name and its id differ")),
+            Err(why) => bad.push(not(&why)),
+        }
+    }
+    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+    Ok((out, bad))
+}
+
+/// How many names (hard links) an opened file has, asked through its handle; None when Windows
+/// does not say.
+fn names_of(f: &std::fs::File) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx};
+    // SAFETY: a plain C struct of numbers, for which all zero bytes is a valid value.
+    let mut s: FILE_STANDARD_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the open file's handle (kept open by `f` for the call) and a struct of the size given.
+    let ok = unsafe { GetFileInformationByHandleEx(f.as_raw_handle() as _, FileStandardInfo, (&mut s as *mut FILE_STANDARD_INFO).cast(), size_of::<FILE_STANDARD_INFO>() as u32) } != 0;
+    ok.then_some(s.NumberOfLinks)
+}
+
+/// The journal not read at all, as the document's error: the guard's word in `state`.
+fn not_read(n: NotRead) -> Failure {
+    const REFUSED: &str = "VibeSpace's move journal folder is not a plain folder of its own on this PC, so nothing in it was read.";
+    match n {
+        NotRead::Refused(word, code) => {
+            let f = Failure::refused(REFUSED, word);
+            match code {
+                Some(c) => f.with_detail(crate::scan::error_text(c)),
+                None => f,
+            }
+        }
+        NotRead::TooMany => Failure::refused("VibeSpace's move journal folder holds more entries than VibeSpace ever writes there, so nothing in it was read.", "too_big"),
+        NotRead::Io(code) => {
+            let f = Failure::new("io", "VibeSpace's move journal folder could not be listed.");
+            match code {
+                Some(c) => f.with_detail(crate::scan::error_text(c as u32)),
+                None => f,
+            }
+        }
+    }
+}
+
+/// The move journal, read only (`read_moves`: never renamed, removed or locked): the moves not
+/// finished first, then the newest; at most `--limit` of each list. Not read at all: why
+/// (`not_read` makes the error of it).
+fn moves(a: &MovesArgs, s: &Services) -> Result<MovesResult, NotRead> {
+    let (mut records, bad) = (s.moves)()?;
     records.sort_by(|x, y| (x.phase == Phase::Done).cmp(&(y.phase == Phase::Done)).then(y.at.cmp(&x.at)).then(x.id.cmp(&y.id)));
     let count = |w: &str| records.iter().filter(|r| state_word(r.phase) == w).count() as u64;
     let (moved, open, back) = (count("moved"), count("move_unfinished"), count("move_back_unfinished"));
@@ -1160,8 +1314,10 @@ fn moves(a: &MovesArgs, s: &Services) -> MovesResult {
         .iter()
         .take(limit)
         .map(|b| {
+            // A name from the folder's listing: cleaned of invisible characters and capped, as a
+            // name the volume can store is never longer.
             let (file, lossy) = shown(Path::new(b.file.file_name().unwrap_or(b.file.as_os_str())));
-            BadRow { file, lossy, why: why_word(&b.why) }
+            BadRow { file: crate::tree::clean_max(&file, 255), lossy, why: why_word(&b.why) }
         })
         .collect();
     use crate::format::plural;
@@ -1180,5 +1336,5 @@ fn moves(a: &MovesArgs, s: &Services) -> MovesResult {
     if !bad.is_empty() {
         said.push(format!("{} could not be read.", plural(bad.len() as u64, "journal file", "journal files")));
     }
-    MovesResult { summary: said.join(" "), moves: rows, moves_total, unreadable, unreadable_total, more }
+    Ok(MovesResult { summary: said.join(" "), moves: rows, moves_total, unreadable, unreadable_total, more })
 }
