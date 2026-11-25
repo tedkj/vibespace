@@ -1598,11 +1598,12 @@ impl ReadRefusal {
 /// the reopen: then the whole checked open is made again, each time fully checked. A sharing
 /// violation or a delete pending (told from a real denial by the NT status read right after the
 /// failed call) gets the growing pauses of `RETRY_PAUSES_MS` (7 more tries within about 400 ms,
-/// enough for a machine under load); a file not there (or another file at the reopen) gets ONE
-/// short second look (`SHORT_PAUSES_MS`, 10 ms); a plain access denial, a link, a folder, a device
-/// or anything else the look judges is answered at once. What remains: under extreme load a reader
-/// can still meet the rename gap twice in a row and answer `not_found` for a file being replaced
-/// (rare; a caller polling a run file reads again on its next turn).
+/// enough for a machine under load); a file not there (or another file at the reopen) gets three
+/// more looks 15 ms apart (`SHORT_PAUSES_MS`, about 45 ms: a real miss is answered that quickly);
+/// a plain access denial, a link, a folder, a device or anything else the look judges is answered
+/// at once. What remains: under extreme load a reader can still meet the rename gap at all four
+/// looks and answer `not_found` for a file being replaced; the rate is small, not zero (a caller
+/// polling a run file reads again on its next turn; a stress test allows a tiny rate).
 pub fn open_input(path: &Checked) -> Result<std::fs::File, ReadRefusal> {
     retried(|| open_input_once(path))
 }
@@ -1625,16 +1626,17 @@ pub fn check_input(path: &Checked) -> Result<(), ReadRefusal> {
 /// plain access denial or any refusal the thing itself explains.
 const RETRY_PAUSES_MS: &[u64] = &[5, 10, 20, 40, 80, 120, 120];
 
-/// The one short second look for a file that was not there, or another file at the reopen (the
-/// rename gap of a file replaced by a move is microseconds): 10 ms, then the answer.
-const SHORT_PAUSES_MS: &[u64] = &[10];
+/// The short looks again for a file that was not there, or another file at the reopen (the rename
+/// gap of a file replaced by a move; under load one 10 ms look was measured too short): three more
+/// looks 15 ms apart, about 45 ms, then the answer.
+const SHORT_PAUSES_MS: &[u64] = &[15, 15, 15];
 
 /// Whether a refused look or open is tried again, and on which schedule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Again {
     /// The answer stands (a link, a folder, a device, a plain access denial, ...).
     No,
-    /// Not there, or not the same file: one short second look (`SHORT_PAUSES_MS`).
+    /// Not there, or not the same file: three short looks more (`SHORT_PAUSES_MS`).
     Short,
     /// A sharing violation or a delete pending: the long schedule (`RETRY_PAUSES_MS`).
     Long,
@@ -1700,7 +1702,7 @@ fn look_input(path: &Checked) -> Result<(Handle, Option<Id>), (ReadRefusal, Agai
     let itself = match open_checked(full, true) {
         Ok(h) => h,
         // Not there at the look: gone for the moment of a move, possibly (a real miss costs one
-        // short second look, 10 ms, before `not_found`).
+        // three short looks more, about 45 ms, before `not_found`).
         Err(Opened::Missing) => return Err((ReadRefusal::Missing, Again::Short)),
         Err(Opened::Elsewhere) => return Err((ReadRefusal::Elsewhere, Again::No)),
         Err(Opened::Failed(e)) => {
