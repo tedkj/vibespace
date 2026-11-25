@@ -157,11 +157,12 @@ pub static APP: core::App = core::App {
     commands: &[core::HELP, core::VERSION, DRIVES, SCAN, MOVES],
     // A scan stopped at --max; the guard's words for a move journal folder not read (`read_moves`:
     // `link` and `too_big` are core's, the others the walk's, `cli_guard::WALK_STATES`); every
-    // other word VibeSpace says is core's (the guard's refusals).
-    states: &["time_limit", "link", "too_big", "network", "odd_name", "placeholder", "too_deep"],
+    // other word VibeSpace says is core's (the guard's refusals); `moves` with VibeSpace's own
+    // folder not on this PC (PROFILE_OFF_PC).
+    states: &["time_limit", "link", "too_big", "network", "odd_name", "placeholder", "too_deep", PROFILE_OFF_PC],
     notes: &[
         "Read-only: VibeSpace's command line never deletes, moves, links or changes anything on disk but the --out and --csv files. Deleting, Move to another drive and Move back are in the window only. It reads VibeSpace's move journal (moves) and its \"Scanned lately\" list (to know which servers you scan), never changing either.",
-        "It never opens a window, dialog or tray icon, never asks for administrator rights and never changes the window's settings. Network traffic only as the command needs it: drives asks every drive, mapped network drives included, for its label and size, and scan reads the path you give, a network path too (on a server with a drive letter mapped to it, or one in \"Scanned lately\"). No update or release-list check.",
+        "It never opens a window, dialog or tray icon, never asks for administrator rights and never changes the window's settings. Network traffic only as the command needs it: drives asks every drive, mapped network drives included, for its label and size, and scan reads the path you give, a network path too (on a server with a drive letter mapped to it, or one in \"Scanned lately\"). No update or release-list check. VibeSpace's own folders are named without Windows checking them, and a profile kept on a server is never opened: moves then answers profile_off_pc, and an output into those folders is refused (own_folder) by its text alone.",
         "A scan's names and paths are the answer, so they leave with the output.",
         "Sizes are bytes, durations milliseconds (keys ending in _ms), shares percentages 0 to 100 with at most two decimals. Unknown is null, never a made-up 0. Only summary uses words for numbers.",
         "Paths and names are exactly as on disk. One that is not valid Unicode comes lossy (U+FFFD in place of what JSON cannot hold) with \"lossy\": true beside it (root_lossy for root).",
@@ -196,6 +197,9 @@ pub struct Services {
     pub probe: Box<dyn Fn(&Checked) -> Probe>,
     /// The app's own folders (`folders`), which nothing is written into.
     pub own: Vec<PathBuf>,
+    /// VibeSpace's local data folder (one of `own`), where the move journal is: when it is not on
+    /// this PC, `moves` opens nothing and answers `profile_off_pc`.
+    pub local_data: PathBuf,
     /// Whether the companion's token is elevated (`cli_guard::elevation`), for the document;
     /// None when it cannot be read (the document says null).
     pub elevated: Option<bool>,
@@ -224,7 +228,8 @@ impl Services {
             scan: Box::new(scan_bounded),
             write: Box::new(guard::write_output),
             probe: Box::new(guard::probe),
-            own: vec![p.config, p.local_data],
+            own: vec![p.config, p.local_data.clone()],
+            local_data: p.local_data,
             elevated: guard::elevation(),
             protect_system: guard::elevation() != Some(false),
             remembered: Box::new(move || recent_servers(&prefs)),
@@ -245,12 +250,14 @@ impl Places for Services {
 }
 
 /// The app's own folders, as the window has them: its settings and its local data
-/// (`host::paths()`), or a dev home's in a dev-hooks build with VIBESPACE_DEV_HOME set, as the
-/// window's `main` takes it. The command line writes nothing there and reads only the move
-/// journal and prefs.json's `recent`.
+/// (`host::paths_unverified`: named without Windows checking them, so a profile redirected to a
+/// share is never contacted to find them; their text is judged where they are used,
+/// `protected_with`, `on_this_pc`), or a dev home's in a dev-hooks build with VIBESPACE_DEV_HOME
+/// set, as the window's `main` takes it. The command line writes nothing there and reads only the
+/// move journal and prefs.json's `recent`.
 pub fn folders() -> crate::host::Paths {
     #[allow(unused_mut)]
-    let mut p = crate::host::paths();
+    let mut p = crate::host::paths_unverified();
     // Live checks only: a dev home stands in for the profile's folders. Never in a shipped build.
     #[cfg(feature = "dev-hooks")]
     if let Some(home) = std::env::var_os("VIBESPACE_DEV_HOME").map(PathBuf::from) {
@@ -270,6 +277,11 @@ struct RecentOnly {
 /// read-only through the capped reader (`cli_guard::read_capped`), parsed here and never through
 /// the window's store (which sets a garbled file aside). Anything unreadable is no server.
 pub fn recent_servers(prefs: &Path) -> Vec<String> {
+    // A settings folder that is not on this PC (a profile kept on a server, also through a mapped
+    // drive letter) is never opened: no list.
+    if !prefs.parent().is_some_and(on_this_pc) {
+        return Vec::new();
+    }
     // The app's own file, still through the path rule: a `Checked` is the only thing the guard
     // opens (a dev home or a profile on a share the person does not use is no list).
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -279,6 +291,143 @@ pub fn recent_servers(prefs: &Path) -> Vec<String> {
     let mut out: Vec<String> = p.recent.iter().take(RECENT_MAX).filter_map(Value::as_str).filter_map(guard::server_of).collect();
     out.dedup();
     out
+}
+
+// ---------- the app's own folders, judged by their text ----------
+
+/// Why a command that needs VibeSpace's own folder did nothing: that folder is not on this PC
+/// (this user's profile is kept on a server, also through a drive letter mapped to it), and
+/// nothing there is opened.
+pub const PROFILE_OFF_PC: &str = "profile_off_pc";
+
+/// No server at all, not even a mapped one: the app's own folders are judged as if none were
+/// known, so one on a share is refused by its text, never contacted (a drive letter mapped to a
+/// share passes the text and is refused by the guard's walk, which asks Windows' drive table,
+/// never the share).
+struct NoServer;
+
+impl Places for NoServer {
+    fn remembered(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn connected(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Whether one of the app's own folders is on this PC, nothing contacted: its text by the path
+/// rule with no server known, then the guard's walk from the drive down (a junction onto a folder
+/// of a local drive is judged and passed, nothing followed). Not there at all is on this PC (the
+/// window makes it there); every other answer of the walk (a share, a mapped drive, a symbolic
+/// link, a junction onto anything else, Windows' own error) is not.
+pub fn on_this_pc(p: &Path) -> bool {
+    let Ok(c) = guard::check_path(p, Path::new(""), &NoServer) else { return false };
+    matches!(guard::walk(&c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }), Ok(_) | Err(WalkRefusal::Missing { .. }))
+}
+
+/// The folders no output may go into (`Protected`), and the app's own folders that are NOT on
+/// this PC (`on_this_pc`). `Protected::new` opens the own folders as given when an output is
+/// checked, so one not on this PC is left out of it and never contacted; an output inside it is
+/// refused by its text alone instead (`off_pc_refusal`), so a session connected to that server
+/// cannot replace the window's files through a share spelling. The system folders are the
+/// guard's (fetched unverified, one off this PC kept as text).
+fn protected_with(own: &[PathBuf], protect_system: bool) -> (Protected, Vec<PathBuf>) {
+    let (here, off): (Vec<PathBuf>, Vec<PathBuf>) = own.iter().cloned().partition(|p| on_this_pc(p));
+    (Protected::new(here, protect_system), off)
+}
+
+/// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: the table of this
+/// logon session, read locally; nothing is opened or contacted): its first target, as units.
+fn dos_target(letter: u16) -> Option<Vec<u16>> {
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let name = [letter, u16::from(b':'), 0];
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: a NUL-ended device name and a buffer of the length given.
+    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(n);
+    buf.truncate(end);
+    Some(buf)
+}
+
+/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
+/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
+/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
+/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
+/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
+/// case with no trailing separator.
+fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
+    let mut v: Vec<u16> = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
+    for _ in 0..4 {
+        if starts(&v, r"\\?\UNC\") {
+            v = [w(r"\\"), v[8..].to_vec()].concat();
+        } else if starts(&v, r"\\?\") {
+            v = v[4..].to_vec();
+        }
+        let letter = v.len() >= 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
+        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
+        let rest = v[2..].to_vec();
+        if starts(&target, r"\??\UNC\") {
+            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
+            break;
+        }
+        if starts(&target, r"\??\") {
+            v = [target[4..].to_vec(), rest].concat();
+            continue;
+        }
+        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
+        let t = String::from_utf16_lossy(&target);
+        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
+            v = [w(r"\\"), w(&t[at..]), rest].concat();
+        }
+        break;
+    }
+    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
+}
+
+/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
+fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
+    let k = share_key(path, table);
+    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
+}
+
+/// The refusal of an output file inside an own folder that is not on this PC (`protected_with`'s
+/// second value), by its text alone, in core's shape (`own_folder`), before core runs the command
+/// and before anything is opened: `--out` first, then the command's other output files (options,
+/// then positionals), as core judges them. A refused `--out` is not written; another refused
+/// file's document goes to `--out` when core would write `--out` (its own checks pass), as core
+/// does. None: core judges the line as always (a wrong line, a refused text and every other
+/// refusal stay core's).
+fn off_pc_refusal(args: &[OsString], s: &Services, protected: &Protected, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<(String, i32)> {
+    let p = core::parse(&APP, args).ok()?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let inside = |v: &std::ffi::OsStr| guard::check_path(Path::new(v), &cwd, s).is_ok_and(|c| inside_by_share(c.as_path(), off_pc, table));
+    let refusal = |option: &str, allowed: &[&str], v: &std::ffi::OsStr| core::render::<()>(&APP, s.elevated, Some(p.name()), None, Some(&core::file_refusal(&APP, option, allowed, Path::new(v), Refusal::OwnFolder)));
+    let opts: Vec<&Opt> = p.command.options.iter().chain(p.via.map_or(&[][..], |w| w.options)).collect();
+    let has_out = opts.iter().any(|o| o.name == "--out") || (p.via.is_none() && !p.command.hidden);
+    let out = if has_out { p.text("--out") } else { None };
+    if let Some(v) = out
+        && inside(v)
+    {
+        return Some((refusal("--out", &[".json"], v), 1));
+    }
+    let mut files: Vec<(&str, &[&str], &std::ffi::OsStr)> = opts.iter().filter_map(|o| if let (Type::File(a), false) = (o.ty, o.name == "--out") { p.text(o.name).map(|v| (o.name, a, v)) } else { None }).collect();
+    files.extend(p.command.args.iter().zip(&p.args).filter_map(|(a, v)| if let Type::File(al) = a.ty { Some((a.name, al, v.as_os_str())) } else { None }));
+    let (option, allowed, v) = files.into_iter().find(|f| inside(f.2))?;
+    let doc = refusal(option, allowed, v);
+    if let Some(o) = out {
+        // As core: `--out` is judged first; a refused `--out` is core's to answer.
+        let overwrite = p.given("--overwrite");
+        let c = guard::check_path(Path::new(o), &cwd, s).ok()?;
+        guard::check_output(&c, &[".json"], overwrite, protected, &*s.probe).ok()?;
+        let _ = (s.write)(&c, doc.as_bytes(), overwrite, protected);
+    }
+    Some((doc, 1))
 }
 
 /// A scan of `root` with the window's scanner, stopped at `max` through its own cancel flag: what
@@ -475,7 +624,15 @@ fn path_message(r: Refusal) -> &'static str {
 /// same document on every outcome but a wrong line and a refused `--out`.
 pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     let write: &core::Writer = &*s.write;
-    let world = core::World { places: s, probe: &*s.probe, write, protected: Protected::new(s.own.clone(), s.protect_system), elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
+    // The own folders not on this PC are never opened; an output into one is refused by its text.
+    let (protected, off_pc) = protected_with(&s.own, s.protect_system);
+    if !off_pc.is_empty()
+        && let Some(refused) = off_pc_refusal(args, s, &protected, &off_pc, &dos_target)
+    {
+        return refused;
+    }
+    let journal_off_pc = off_pc.contains(&s.local_data);
+    let world = core::World { places: s, probe: &*s.probe, write, protected, elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (pe.rs). Never in a shipped
         // build.
@@ -504,6 +661,8 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         #[cfg(feature = "dev-hooks")]
         _ if std::env::var("VIBESPACE_DEV_PANIC").as_deref() == Ok("body") => panic!("a panic in the body asked for by VIBESPACE_DEV_PANIC"),
         Command::Drives => Outcome::ok(Res::Drives(drives(s))),
+        // The journal's folder is not on this PC: nothing there is opened.
+        Command::Moves(_) if journal_off_pc => Outcome::fail(Failure::refused("VibeSpace's own folder is not on this PC (this user's profile is kept on a server), so the move journal was not read.", PROFILE_OFF_PC)),
         Command::Moves(a) => match moves(&a, s) {
             Ok(r) => Outcome::ok(Res::Moves(r)),
             Err(n) => Outcome::fail(not_read(n)),
