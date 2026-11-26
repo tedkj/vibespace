@@ -57,6 +57,20 @@ end in `.json`, when its folder does not exist, when it would land in VibeSpace'
 | `drives` | Every drive: label, file system, size, free space, kind |
 | `scan <folder> [--depth N] [--top N] [--files N] [--types N] [--metric disk\|size] [--ext mp4]... [--csv file.csv] [--max 110s]` | Scans a folder or drive with the window's scanner: a summary in numbers, the drive's free space, totals, the biggest folders as a tree (2 000 folders at most), the largest files (of the `--ext` types if given), the file types, and optionally the window's CSV of the 1 000 largest |
 | `moves [--limit N]` | The folders VibeSpace moved to another drive, and any move or move back that did not finish (its journal, read only) |
+| `recycle plan <path>...` / `recycle apply <plan id>` / `recycle history` | The window's **Move to Recycle Bin**, in two steps: `plan` looks at each file and folder (a folder's size and contents with the window's scanner) and saves a plan; `apply` checks each again and moves the ones still exactly as planned to the Recycle Bin |
+
+`recycle` works on fixed drives of this PC only (judged from the path before anything is opened; a
+removable, network or mapped drive has no Recycle Bin). Windows itself would delete an item for
+good, without asking, when the bin cannot take it, so `recycle` refuses such an item before Windows
+is asked: the bin switched off on that drive or its settings unreadable, or the item (with the
+others going to the same bin) bigger than the room left in that bin (empty the bin first). At apply
+every folder is scanned again and its size now is what counts; one that changed since the plan is
+left where it is. Each item's outcome is what Windows reports for it: `moved` only when it made the
+item's copy in the Recycle Bin, and `deleted_for_good` (said first, `ok` false) should it ever
+remove one without. The plan's id carries a check of the saved plan, so a plan file changed by
+anyone after it was made is refused. Online-only OneDrive files, and folders holding one, are left
+out, as in the window. The Recycle Bin is the undo, as in the window. It runs from an ordinary shell
+only (in an administrator's shell it says `elevated`).
 
 A scan has a time limit (`--max`, about two minutes by default): one that runs out answers with
 what it counted, `ok` false and `error.code` `partial`, `cancelled` true. Paths are judged by their
