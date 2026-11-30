@@ -436,6 +436,21 @@ impl Places for NoPlaces {
     }
 }
 
+/// No server at all, not even one with a drive letter mapped to it, and this session's table
+/// never asked: every `\\server\share` path is `unknown_server`. For an app's own folders judged
+/// by their text (`on_this_pc` uses the same), for an app that takes no share path
+/// (`cli_core::check_no_shares`), and for tests.
+pub struct NoServers;
+
+impl Places for NoServers {
+    fn remembered(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn connected(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
 /// The server part of a share path as written (`\\server\share\...` or `\\?\UNC\server\...`), or
 /// None for anything else. For the app's remembered places and Windows' table, never for an
 /// argument (`classify` judges those).
@@ -1426,8 +1441,17 @@ fn rename_in(file: &std::fs::File, held: &Handle, name: &[u16], replace: bool) -
     rename_handle(file.as_raw_handle() as _, held.0, name, replace)
 }
 
-/// `rename_in` for any open handle (opened with DELETE access) and a held folder's handle.
+/// `rename_in` for any open handle (opened with DELETE access) and a held folder's handle. With
+/// `replace`, the plain replace is tried after ANY refusal of the POSIX one, as it always was for
+/// the guard's own writers (their callers read the plain replace's answers).
 fn rename_handle(file: windows_sys::Win32::Foundation::HANDLE, held: windows_sys::Win32::Foundation::HANDLE, name: &[u16], replace: bool) -> std::io::Result<()> {
+    rename_handle_as(file, held, name, replace, false)
+}
+
+/// `rename_handle`; with `strict`, the plain replace only where the file system has no extended
+/// class (`rename_into`): any other answer of the POSIX replace stands, so a target held by
+/// another stays a sharing violation (the plain replace says access denied for it).
+fn rename_handle_as(file: windows_sys::Win32::Foundation::HANDLE, held: windows_sys::Win32::Foundation::HANDLE, name: &[u16], replace: bool, strict: bool) -> std::io::Result<()> {
     use windows_sys::Wdk::Storage::FileSystem::{FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS, FileRenameInformation, FileRenameInformationEx, NtSetInformationFile};
     use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -1450,10 +1474,9 @@ fn rename_handle(file: windows_sys::Win32::Foundation::HANDLE, held: windows_sys
         if status >= 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)) }
     };
     let r = if replace {
-        // The plain replace only where the file system has no extended class (it answers one of
-        // these); any other answer stands, so a target held by another stays a sharing violation
-        // (the plain replace would say access denied for it).
-        attempt(FileRenameInformationEx, FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS).or_else(|e| if matches!(e.raw_os_error(), Some(1 | 50 | 87 | 124)) { attempt(FileRenameInformation, 1) } else { Err(e) })
+        // Strict: the plain replace only where the file system has no extended class (it answers
+        // one of these).
+        attempt(FileRenameInformationEx, FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS).or_else(|e| if !strict || matches!(e.raw_os_error(), Some(1 | 50 | 87 | 124)) { attempt(FileRenameInformation, 1) } else { Err(e) })
     } else {
         attempt(FileRenameInformation, 0)
     };
@@ -3144,9 +3167,6 @@ fn at_status(s: i32) -> AtError {
     match s {
         STATUS_OBJECT_NAME_COLLISION => AtError::Exists,
         STATUS_SHARING_VIOLATION => AtError::Busy,
-        // Deleted by another process whose handle is still open: someone else's moment, never
-        // this account's rights (Win32 would say access denied).
-        STATUS_DELETE_PENDING => AtError::Busy,
         STATUS_FILE_IS_A_DIRECTORY => AtError::NotAFile,
         STATUS_NOT_A_DIRECTORY => AtError::NotAFolder,
         STATUS_OBJECT_NAME_INVALID => AtError::Name,
@@ -3155,6 +3175,15 @@ fn at_status(s: i32) -> AtError {
             c => AtError::Io(std::io::Error::from_raw_os_error(c as i32)),
         },
     }
+}
+
+/// `at_status` for the person's-folder operations (`look_name`, `open_in`, so `rename_into`'s
+/// replace too): a name deleted by another process whose handle is still open is `Busy` (someone
+/// else's moment, never this account's rights; Win32 would say access denied). The operations
+/// that were there before keep `at_status`'s answer (`Io`, access denied: the family's store lock
+/// reads a lock file still being deleted as stuck).
+fn at_status_new(s: i32) -> AtError {
+    if s == STATUS_DELETE_PENDING { AtError::Busy } else { at_status(s) }
 }
 
 fn last_at() -> AtError {
@@ -3726,7 +3755,7 @@ pub fn open_in(folder: &impl std::os::windows::io::AsRawHandle, name: &OsStr, ho
     }
     let attributes = if how.attributes == 0 { FILE_ATTRIBUTE_NORMAL } else { how.attributes };
     let options = (how.options & !(FILE_OPEN_BY_FILE_ID | FILE_DELETE_ON_CLOSE)) | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
-    let (h, made) = nt_create_as(root, &n, 0, how.access | SYNCHRONIZE, how.share, how.disposition, options, attributes).map_err(at_status)?;
+    let (h, made) = nt_create_as(root, &n, 0, how.access | SYNCHRONIZE, how.share, how.disposition, options, attributes).map_err(at_status_new)?;
     if !made && alias_of(&h, &n) {
         return Err(AtError::Name);
     }
@@ -3764,7 +3793,7 @@ fn look_name(root: windows_sys::Win32::Foundation::HANDLE, n: &[u16]) -> Result<
         Ok((h, _)) if alias_of(&h, n) => Ok(AtName::Alias),
         Ok((h, _)) => h.attributes().map(|(a, _)| AtName::Here(a)).ok_or_else(last_at),
         Err(s) if matches!(dos(s), 2 | 3) => Ok(AtName::Absent),
-        Err(s) => Err(at_status(s)),
+        Err(s) => Err(at_status_new(s)),
     }
 }
 
@@ -3821,7 +3850,7 @@ pub fn rename_into(item: &impl std::os::windows::io::AsRawHandle, folder: &impl 
             AtName::Here(_) | AtName::Absent => {}
         }
     }
-    rename_handle(item.as_raw_handle() as _, folder.as_raw_handle() as _, &n, replace).map_err(|e| match e.raw_os_error() {
+    rename_handle_as(item.as_raw_handle() as _, folder.as_raw_handle() as _, &n, replace, true).map_err(|e| match e.raw_os_error() {
         _ if e.kind() == std::io::ErrorKind::AlreadyExists => AtError::Exists,
         Some(32) => AtError::Busy,
         Some(2 | 3) => AtError::Missing,
@@ -4312,20 +4341,26 @@ fn share_key_of(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> (String, b
 /// - it is the folder or below it;
 /// - it is on the folder's share under any server name (an alias, the server's address) and is
 ///   the folder or below it there;
-/// - it is on ANY share and the share's own name or a part below it spells the folder's last name
-///   (`spells`: trailing dots and spaces dropped, and then equal once every non-ASCII unit is
-///   dropped from both, or of the same length and different only where one of them has a
-///   non-ASCII unit; `\\nas\com.tedkj.vibetoy\x.json`: a share that IS the folder);
-/// - it is on ANY share and the share's name or a part below it holds a `~` (a short 8.3 name may
-///   stand for any long name there, and only the server knows which: `\\srv\x\a~b\x.json` is
-///   refused too);
+/// - it is on ANY share and, among the share's own name and the parts below it, the folder's last
+///   name is spelled (`spells`: trailing dots and spaces dropped, and then equal once every
+///   non-ASCII unit is dropped from both, or of the same length and different only where one of
+///   them has a non-ASCII unit) when that name is distinctive (`distinctive`: it holds a dot and
+///   is at least 8 units, as `com.tedkj.vibetoy`; `\\nas\com.tedkj.vibetoy\x.json` is a share
+///   that IS the folder), or else its last TWO names are spelled one right after the other
+///   (a portable install's `VibeToy\config`: an ordinary `config` or `local` alone never counts);
+/// - it is on the folder's share (any server name) or on any share, and the share's name or a
+///   part below it has the shape of an alias Windows makes (`short_alias`: at most 8 units, then
+///   optionally a dot and at most 3, with a `~` followed by a digit before the dot, such as
+///   `COMTED~1.VIB` or `CONFIG~1`): only the server knows which long name it stands for;
 /// - its drive letter leads to the network and its target could not be read as a share.
 ///
-/// What it does not catch: a server-side spelling of the folder that keeps none of its last
-/// name's ASCII letters and no `~` (a share that IS the folder under another name, say
-/// `\\srv\toy\x.json` for `...\com.tedkj.vibetoy\x.json`); an app with a short or common last
-/// name gets the weaker test. A drive-letter text no table could map keeps its letter as the root
-/// of the same rules.
+/// What it does not catch: a server-side spelling of the folder that keeps none of its distinctive
+/// last name's ASCII letters (a share that IS the folder under another name, say `\\srv\toy\x.json`
+/// for `...\com.tedkj.vibetoy\x.json`); for a generic last name, one whose last two names are
+/// not both spelled in order (`\\srv\cfg\x.json` for `...\VibeToy\config`, or the folder reached
+/// as a share named `config` alone); a short name another server makes in its own shape (Samba's
+/// hash-mangled `C1F2K~2V`, letters after the `~`). A drive-letter text no table could map keeps
+/// its letter as the root of the same rules.
 pub fn inside_by_share(path: &Path, folders: &[PathBuf]) -> bool {
     inside_by_share_with(path, folders, &dos_target)
 }
@@ -4351,11 +4386,40 @@ pub fn inside_by_share_with(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16
         }
         let (f_root, f_parts) = key_split(f);
         let below = f_parts.len() <= k_parts.len() && f_parts.iter().zip(&k_parts).all(|(a, b)| a == b);
-        if f_root.is_some() && f_root == k_root && (below || k_parts.iter().any(|p| p.contains('~'))) {
+        if f_root.is_some() && f_root == k_root && (below || k_parts.iter().any(|p| short_alias(p))) {
             return true;
         }
-        on_share && (named.iter().any(|p| p.contains('~')) || f_parts.last().is_some_and(|last| named.iter().any(|p| spells(p, last))))
+        on_share && (named.iter().any(|p| short_alias(p)) || spelled(&named, &f_parts))
     })
+}
+
+/// Whether the own folder's name is spelled among `named` (`inside_by_share`): a distinctive last
+/// name by itself, else its last two names one right after the other; a folder of one generic
+/// name is never judged this way.
+fn spelled(named: &[&str], f_parts: &[&str]) -> bool {
+    match f_parts {
+        [.., last] if distinctive(last) => named.iter().any(|p| spells(p, last)),
+        [.., up, last] => named.windows(2).any(|w| spells(w[0], up) && spells(w[1], last)),
+        _ => false,
+    }
+}
+
+/// A last name distinctive enough to stand for the folder by itself: it holds a dot and is at
+/// least 8 units long (`com.tedkj.vibetoy`); `config`, `local` and the like are not.
+fn distinctive(name: &str) -> bool {
+    name.contains('.') && name.encode_utf16().count() >= 8
+}
+
+/// A name in the shape of an alias Windows makes (8.3): 1 to 8 units, then optionally one dot and
+/// 1 to 3 more, with a `~` followed by a digit before the dot (`COMTED~1.VIB`, `CONFIG~1`,
+/// `CO8F2A~1`). `~archive` and `Report~final.csv` are not.
+fn short_alias(part: &str) -> bool {
+    let (base, ext) = match part.split_once('.') {
+        Some((b, e)) => (b, Some(e)),
+        None => (part, None),
+    };
+    let fits = |s: &str, max: usize| (1..=max).contains(&s.encode_utf16().count());
+    fits(base, 8) && ext.is_none_or(|e| fits(e, 3) && !e.contains('.')) && base.char_indices().any(|(i, c)| c == '~' && base[i + 1..].starts_with(|d: char| d.is_ascii_digit()))
 }
 
 /// Whether the folded name `part` spells the folded name `own` for `inside_by_share`: trailing

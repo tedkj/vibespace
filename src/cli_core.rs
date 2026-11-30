@@ -2498,10 +2498,15 @@ fn endings_ok(allowed: &[&str]) -> bool {
 
 fn check_table(app: &App, prepare: &dyn Fn(&Parsed) -> Option<String>) -> Result<(), Vec<String>> {
     let mut bad: Vec<String> = Vec::new();
-    for (field, v) in [("name", app.name), ("title", app.title), ("exe", app.exe), ("version", app.version), ("purpose", app.purpose), ("internal", app.internal), ("servers", app.servers)] {
+    for (field, v) in [("name", app.name), ("title", app.title), ("exe", app.exe), ("version", app.version), ("purpose", app.purpose), ("internal", app.internal)] {
         if v.trim().is_empty() {
             bad.push(format!("App.{field} is empty"));
         }
+    }
+    // An empty server clause is the documented word of an app that takes no share path
+    // (`check_no_shares` proves its places); one of spaces only is a slip.
+    if !app.servers.is_empty() && app.servers.trim().is_empty() {
+        bad.push("App.servers is only white space".to_string());
     }
     for need in [HELP.name, VERSION.name] {
         if !app.commands.iter().any(|c| c.name == need) {
