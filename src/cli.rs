@@ -30,7 +30,7 @@
 //! and `lossy`.
 
 use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, Opt, Outcome, Type, lossy, lossy_os, pct};
-use crate::cli_guard::{self as guard, AtError, Checked, Places, Protected, ReadRefusal, Refusal, WalkRefusal};
+use crate::cli_guard::{self as guard, AtError, Checked, Places, ReadRefusal, Refusal, WalkRefusal};
 use crate::drives::{Drive, Info, Kind};
 use crate::relocate::journal::{MAX_JOURNAL, Phase, Record, Unreadable as BadJournal, parse as parse_journal};
 use crate::scan::Done;
@@ -270,7 +270,7 @@ impl Places for Services {
 /// The app's own folders, as the window has them: its settings and its local data
 /// (`host::paths_unverified`: named without Windows checking them, so a profile redirected to a
 /// share is never contacted to find them; their text is judged where they are used,
-/// `protected_with`, `on_this_pc`), or a dev home's in a dev-hooks build with VIBESPACE_DEV_HOME
+/// `cli_guard::protected_on_pc`, `cli_guard::on_this_pc`), or a dev home's in a dev-hooks build with VIBESPACE_DEV_HOME
 /// set, as the window's `main` takes it. The command line writes nothing there and reads only the
 /// move journal and prefs.json's `recent`.
 pub fn folders() -> crate::host::Paths {
@@ -297,7 +297,7 @@ struct RecentOnly {
 pub fn recent_servers(prefs: &Path) -> Vec<String> {
     // A settings folder that is not on this PC (a profile kept on a server, also through a mapped
     // drive letter) is never opened: no list.
-    if !prefs.parent().is_some_and(on_this_pc) {
+    if !prefs.parent().is_some_and(guard::on_this_pc) {
         return Vec::new();
     }
     // The app's own file, still through the path rule: a `Checked` is the only thing the guard
@@ -315,138 +315,10 @@ pub fn recent_servers(prefs: &Path) -> Vec<String> {
 
 /// Why a command that needs VibeSpace's own folder did nothing: that folder is not on this PC
 /// (this user's profile is kept on a server, also through a drive letter mapped to it), and
-/// nothing there is opened.
-pub const PROFILE_OFF_PC: &str = "profile_off_pc";
-
-/// No server at all, not even a mapped one: the app's own folders are judged as if none were
-/// known, so one on a share is refused by its text, never contacted (a drive letter mapped to a
-/// share passes the text and is refused by the guard's walk, which asks Windows' drive table,
-/// never the share).
-struct NoServer;
-
-impl Places for NoServer {
-    fn remembered(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn connected(&self) -> Vec<String> {
-        Vec::new()
-    }
-}
-
-/// Whether one of the app's own folders is on this PC, nothing contacted: its text by the path
-/// rule with no server known, then the guard's walk from the drive down (a junction onto a folder
-/// of a local drive is judged and passed, nothing followed). Not there at all is on this PC (the
-/// window makes it there); every other answer of the walk (a share, a mapped drive, a symbolic
-/// link, a junction onto anything else, Windows' own error) is not.
-pub fn on_this_pc(p: &Path) -> bool {
-    let Ok(c) = guard::check_path(p, Path::new(""), &NoServer) else { return false };
-    matches!(guard::walk(&c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }), Ok(_) | Err(WalkRefusal::Missing { .. }))
-}
-
-/// The folders no output may go into (`Protected`), and the app's own folders that are NOT on
-/// this PC (`on_this_pc`). `Protected::new` opens the own folders as given when an output is
-/// checked, so one not on this PC is left out of it and never contacted; an output inside it is
-/// refused by its text alone instead (`off_pc_refusal`), so a session connected to that server
-/// cannot replace the window's files through a share spelling. The system folders are the
-/// guard's (fetched unverified, one off this PC kept as text).
-fn protected_with(own: &[PathBuf], protect_system: bool) -> (Protected, Vec<PathBuf>) {
-    let (here, off): (Vec<PathBuf>, Vec<PathBuf>) = own.iter().cloned().partition(|p| on_this_pc(p));
-    (Protected::new(here, protect_system), off)
-}
-
-/// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: the table of this
-/// logon session, read locally; nothing is opened or contacted): its first target, as units.
-fn dos_target(letter: u16) -> Option<Vec<u16>> {
-    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
-    let name = [letter, u16::from(b':'), 0];
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: a NUL-ended device name and a buffer of the length given.
-    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 {
-        return None;
-    }
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(n);
-    buf.truncate(end);
-    Some(buf)
-}
-
-/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
-/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
-/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
-/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
-/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
-/// case with no trailing separator.
-fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
-    use std::os::windows::ffi::OsStrExt;
-    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
-    let mut v: Vec<u16> = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
-    for _ in 0..4 {
-        if starts(&v, r"\\?\UNC\") {
-            v = [w(r"\\"), v[8..].to_vec()].concat();
-        } else if starts(&v, r"\\?\") {
-            v = v[4..].to_vec();
-        }
-        let letter = v.len() >= 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
-        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
-        let rest = v[2..].to_vec();
-        if starts(&target, r"\??\UNC\") {
-            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
-            break;
-        }
-        if starts(&target, r"\??\") {
-            v = [target[4..].to_vec(), rest].concat();
-            continue;
-        }
-        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
-        let t = String::from_utf16_lossy(&target);
-        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
-            v = [w(r"\\"), w(&t[at..]), rest].concat();
-        }
-        break;
-    }
-    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
-}
-
-/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
-fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
-    let k = share_key(path, table);
-    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
-}
-
-/// The refusal of an output file inside an own folder that is not on this PC (`protected_with`'s
-/// second value), by its text alone, in core's shape (`own_folder`), before core runs the command
-/// and before anything is opened: `--out` first, then the command's other output files (options,
-/// then positionals), as core judges them. A refused `--out` is not written; another refused
-/// file's document goes to `--out` when core would write `--out` (its own checks pass), as core
-/// does. None: core judges the line as always (a wrong line, a refused text and every other
-/// refusal stay core's).
-fn off_pc_refusal(args: &[OsString], s: &Services, protected: &Protected, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<(String, i32)> {
-    let p = core::parse(&APP, args).ok()?;
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let inside = |v: &std::ffi::OsStr| guard::check_path(Path::new(v), &cwd, s).is_ok_and(|c| inside_by_share(c.as_path(), off_pc, table));
-    let refusal = |option: &str, allowed: &[&str], v: &std::ffi::OsStr| core::render::<()>(&APP, s.elevated, Some(p.name()), None, Some(&core::file_refusal(&APP, option, allowed, Path::new(v), Refusal::OwnFolder)));
-    let opts: Vec<&Opt> = p.command.options.iter().chain(p.via.map_or(&[][..], |w| w.options)).collect();
-    let has_out = opts.iter().any(|o| o.name == "--out") || (p.via.is_none() && !p.command.hidden);
-    let out = if has_out { p.text("--out") } else { None };
-    if let Some(v) = out
-        && inside(v)
-    {
-        return Some((refusal("--out", &[".json"], v), 1));
-    }
-    let mut files: Vec<(&str, &[&str], &std::ffi::OsStr)> = opts.iter().filter_map(|o| if let (Type::File(a), false) = (o.ty, o.name == "--out") { p.text(o.name).map(|v| (o.name, a, v)) } else { None }).collect();
-    files.extend(p.command.args.iter().zip(&p.args).filter_map(|(a, v)| if let Type::File(al) = a.ty { Some((a.name, al, v.as_os_str())) } else { None }));
-    let (option, allowed, v) = files.into_iter().find(|f| inside(f.2))?;
-    let doc = refusal(option, allowed, v);
-    if let Some(o) = out {
-        // As core: `--out` is judged first; a refused `--out` is core's to answer.
-        let overwrite = p.given("--overwrite");
-        let c = guard::check_path(Path::new(o), &cwd, s).ok()?;
-        guard::check_output(&c, &[".json"], overwrite, protected, &*s.probe).ok()?;
-        let _ = (s.write)(&c, doc.as_bytes(), overwrite, protected);
-    }
-    Some((doc, 1))
-}
+/// nothing there is opened (core's word). The own folders are split by
+/// `cli_guard::protected_on_pc` and an output inside one off this PC is refused by its text
+/// alone (`cli_core::off_pc_refusal`).
+pub use crate::cli_core::PROFILE_OFF_PC;
 
 /// A scan of `root` with the window's scanner, stopped at `max` through its own cancel flag: what
 /// it counted by then comes back with `cancelled` set (the scanner's word: it stopped with
@@ -650,20 +522,6 @@ pub fn panic_doc(command: Option<&str>, at: Option<String>) -> String {
     core::panic_doc(&APP, command, at)
 }
 
-/// The fixed sentence for a refused scan path.
-fn path_message(r: Refusal) -> &'static str {
-    match r {
-        Refusal::Device => "That path names a device, not a folder.",
-        Refusal::Relative => "That relative path could not be made into a full one.",
-        Refusal::VerbatimShare => "Network paths in the \\\\?\\UNC\\ form are not taken.",
-        Refusal::ServerForm => "That network path names its server in a form that is not taken.",
-        Refusal::UnknownServer => "That network path is on a server with no drive letter mapped to it that VibeSpace has not scanned lately, so it was not opened.",
-        Refusal::Stream => "That path names an alternate data stream, not a folder.",
-        Refusal::LinkElsewhere => "That path leads through a link to another drive or server than the one it names, so it was not scanned.",
-        Refusal::UnknownFolder => "That path could not be opened to tell what is there, so it was not scanned.",
-        _ => "That is not a path VibeSpace can use.",
-    }
-}
 
 /// The document and the exit code for a command line (`cli_core::execute`): 0 did everything
 /// asked, 1 did not (the document says what happened), 2 the line was wrong. `--out` gets the
@@ -671,14 +529,14 @@ fn path_message(r: Refusal) -> &'static str {
 pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     let write: &core::Writer = &*s.write;
     // The own folders not on this PC are never opened; an output into one is refused by its text.
-    let (protected, off_pc) = protected_with(&s.own, s.protect_system);
-    if !off_pc.is_empty()
-        && let Some(refused) = off_pc_refusal(args, s, &protected, &off_pc, &dos_target)
-    {
+    let (protected, off_pc) = guard::protected_on_pc(&s.own, s.protect_system);
+    let world = core::World { places: s, probe: &*s.probe, write, protected, elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
+    if let Some(refused) = core::off_pc_refusal(&APP, args, &world, &off_pc) {
         return refused;
     }
+    // Keyed on the folder `moves` and recycle's plans really open (local data): settings kept
+    // on a server (Roaming) stop neither.
     let journal_off_pc = off_pc.contains(&s.local_data);
-    let world = core::World { places: s, probe: &*s.probe, write, protected, elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (pe.rs). Never in a shipped
         // build.
@@ -943,11 +801,12 @@ fn unknown(t: &Tree, n: u32) -> bool {
     t.node(n).flags & (tree::NO_ACCESS | tree::PENDING | tree::ONLINE) != 0 && !t.has_children(n)
 }
 
-/// A scan path that is not scanned: the error's code, its fixed sentence and the word for it.
+/// A scan path that is not scanned: the error's code, its fixed sentence (a refusal's is core's,
+/// the family's words for a refused input path: `cli_core::role_refusal`) and the word for it.
 #[derive(Debug, PartialEq)]
 pub struct NotScanned {
     pub code: &'static str,
-    pub message: &'static str,
+    pub message: String,
     pub state: Option<&'static str>,
 }
 
@@ -959,15 +818,25 @@ pub struct NotScanned {
 /// nothing at the path (or a name no file can have) is not_found (SPACE-CLI-17); a path that,
 /// opened, leads through a link off the drive or server it names is refused (`link_elsewhere`).
 pub fn scan_target(given: &Path, cwd: &Path, places: &dyn Places, probe: &dyn Fn(&Checked) -> Probe) -> Result<Checked, NotScanned> {
-    let path = guard::check_path(given, cwd, places).map_err(|r| NotScanned { code: "refused", message: path_message(r), state: Some(r.word()) })?;
+    // Core's input words, but for the two that speak of a file only (scan takes a folder or a
+    // file standing for its folder).
+    let refused = |r: Refusal| {
+        let message = match r {
+            Refusal::Device => "The folder path names a device, not a folder or a file, so nothing was done.".to_string(),
+            Refusal::NotAPath => "The folder path is not a path VibeSpace can use, so nothing was done.".to_string(),
+            _ => core::role_refusal(&APP, core::PathRole::Input, "folder", given, r).message,
+        };
+        NotScanned { code: "refused", message, state: Some(r.word()) }
+    };
+    let path = guard::check_path(given, cwd, places).map_err(refused)?;
     match probe(&path) {
-        Probe::Missing => Err(NotScanned { code: "not_found", message: "There is no folder or file at that path.", state: None }),
+        Probe::Missing => Err(NotScanned { code: "not_found", message: "There is no folder or file at that path.".into(), state: None }),
         Probe::File => Ok(path.parent().unwrap_or(path)),
-        Probe::Device => Err(NotScanned { code: "refused", message: "That path names a device, not a folder.", state: Some("device") }),
-        Probe::Elsewhere => Err(NotScanned { code: "refused", message: path_message(Refusal::LinkElsewhere), state: Some(Refusal::LinkElsewhere.word()) }),
+        Probe::Device => Err(refused(Refusal::Device)),
+        Probe::Elsewhere => Err(refused(Refusal::LinkElsewhere)),
         // A probe with no answer is a refusal (the family's rule): where the path leads was never
         // checked.
-        Probe::Unknown => Err(NotScanned { code: "refused", message: path_message(Refusal::UnknownFolder), state: Some(Refusal::UnknownFolder.word()) }),
+        Probe::Unknown => Err(refused(Refusal::UnknownFolder)),
         Probe::Folder => Ok(path),
     }
 }
@@ -975,7 +844,7 @@ pub fn scan_target(given: &Path, cwd: &Path, places: &dyn Places, probe: &dyn Fn
 fn scan(a: &ScanArgs, s: &Services, call: &Call) -> Outcome<Res> {
     let path = match scan_target(&a.path, &call.world.cwd, s, &*s.probe) {
         Ok(p) => p,
-        Err(n) => return fail(n.code, n.message, n.state, shown(&a.path), None),
+        Err(n) => return fail(n.code, &n.message, n.state, shown(&a.path), None),
     };
     let (tree, d) = (s.scan)(path.as_path(), a.max);
     let t = tree.read().unwrap_or_else(|e| e.into_inner());
@@ -1608,8 +1477,8 @@ const RECYCLE: Cmd = Cmd {
     examples: &["recycle plan D:\\Downloads\\old.iso \"D:\\Videos\\2019\"", "recycle apply 001764000000000-01234-0123456789abcdef01234567", "recycle history --limit 10"],
     result: "plan: summary (counts and sizes in plain words, never a name), plan_id (it carries a check of the saved plan: apply refuses a plan file that is not byte for byte the one it names), expires (local time with its offset: apply refuses the plan after it), ready (true when at least one item can go), items [ { path, kind (file or folder), bytes, on_disk_bytes, files, folders, synced, unread_folders } ], items_total, refused [ { path, state } ] (not in the plan, with why: state_values), refused_total, totals { items, bytes, on_disk_bytes, files, folders }, synced (items kept in step with the cloud: deleting them here deletes them from the cloud and every other device too, as the window warns), unread_folders (folders inside whose contents the scanner could not read: the totals may be low), more. apply: summary (an item deleted for good is said first), plan_id, items [ { path, fate, state } ] (fate of fate_values; state: the guard's or VibeSpace's word beside not_checked), moved, moved_bytes, deleted_for_good, history_saved (false: the outcome could not be kept for history), more. history: summary, applies [ { plan_id, state (done, or interrupted: applied but no outcome was kept), at, moved, not_moved, moved_bytes } ], applies_total, more. on_disk_bytes is null for a file (the folder scan counts it). A path is the item's exact path as found on disk.",
     notes: &[
-        "Everything goes to this user's Recycle Bin on the item's own drive, where it can be put back from, and the space comes back once the bin is emptied, as in the window. Only fixed drives of this PC, judged by the path's text before anything is opened (a removable, network or mapped drive has no Recycle Bin: no_recycle_bin). Windows itself would delete an item for good, without asking, when the bin cannot take it; so an item is refused before Windows is asked when the bin is switched off on that drive or its settings cannot be read (would_delete_for_good), or when the item (with the others going to the same bin) is bigger than the room left in that bin (no_room_in_bin: empty the bin first). At apply each folder is scanned again and its size now is what counts. Online-only items (OneDrive files that are not on this PC), and folders holding one, are left out (online_only), as the window leaves them out.",
-        "apply moves an item only while it is still the one the plan saw (the same drive and file id, the same time and size for a file, the same size and counts for a folder): one that changed is left (changed), one deleted meanwhile is already_gone. Right before Windows acts on each item it is checked once more by its file id; an item Windows offers that is not one of those sent is refused (not_sent). What happened is what Windows reports for each item: moved when it made the item's copy in the Recycle Bin; deleted_for_good when it removed the item without one (ok false, said first: this should not happen, and is reported if it does). A plan is applied once. There is no undo command: the Recycle Bin is the undo, as in the window. Links and junctions are never followed and are not moved (link); a name ending in a dot or a space cannot be reached by Windows' shell (odd_name).",
+        "Everything goes to this user's Recycle Bin on the item's own drive, where it can be put back from, and the space comes back once the bin is emptied, as in the window. Only fixed drives of this PC, judged by the path's text before anything is opened (a removable, network or mapped drive has no Recycle Bin: no_recycle_bin). Windows itself would delete an item for good, without asking, when the bin cannot take it; so an item is refused before Windows is asked when the bin is switched off on that drive or its settings cannot be read (would_delete_for_good), or when the item (with the others going to the same bin) is bigger than the room left in that bin (no_room_in_bin: empty the bin first). That is stricter than Windows, which makes room by deleting the oldest items in the bin for good; VibeSpace never lets older items go to make room. At apply each folder is scanned again and its size now is what counts. Online-only items (OneDrive files that are not on this PC), and folders holding one, are left out (online_only), as the window leaves them out.",
+        "apply moves an item only while it is still the one the plan saw (the same drive and file id, the same time and size for a file, the same size and counts for a folder): one that changed is left (changed), one deleted meanwhile is already_gone. Right before Windows acts on each item it is checked once more by its file id; an item Windows offers that is not one of those sent is refused (not_sent). Between a folder's scan at apply and Windows' move there is an instant nothing can close: a file put into the folder then goes to the Recycle Bin with the folder, unreported. If that makes the folder bigger than the room left in its bin but still not bigger than the whole bin, Windows deletes older items in that bin for good to make room, and that is not reported; only a folder bigger than the whole bin is itself deleted for good (deleted_for_good). What happened is what Windows reports for each item: moved when it made the item's copy in the Recycle Bin; deleted_for_good when it removed the item without one (ok false, said first: with the checks above it happens only in that instant, and is reported when it does). A plan is applied once. There is no undo command: the Recycle Bin is the undo, as in the window. Links and junctions are never followed and are not moved (link); a name ending in a dot or a space cannot be reached by Windows' shell (odd_name).",
         "From an elevated shell recycle refuses (elevated): the window moves things to the Recycle Bin with the person's own rights, and a plan file in VibeSpace's own folder could be written by any program of the account. Run it from an ordinary shell.",
     ],
     values: &[("state", RECYCLE_STATES), ("fate", FATE_VALUES)],

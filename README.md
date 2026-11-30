@@ -63,9 +63,13 @@ end in `.json`, when its folder does not exist, when it would land in VibeSpace'
 removable, network or mapped drive has no Recycle Bin). Windows itself would delete an item for
 good, without asking, when the bin cannot take it, so `recycle` refuses such an item before Windows
 is asked: the bin switched off on that drive or its settings unreadable, or the item (with the
-others going to the same bin) bigger than the room left in that bin (empty the bin first). At apply
-every folder is scanned again and its size now is what counts; one that changed since the plan is
-left where it is. Each item's outcome is what Windows reports for it: `moved` only when it made the
+others going to the same bin) bigger than the room left in that bin (empty the bin first; Windows
+would instead delete the bin's oldest items for good to make room). At apply every folder is
+scanned again and its size now is what counts; one that changed since the plan is left where it
+is. A file put into a folder in the instant between that scan and Windows' move goes to the bin
+with it, unreported; if that makes the folder bigger than the room left in the bin, Windows
+deletes older items in the bin for good to make room (also unreported), and only a folder bigger
+than the whole bin is itself deleted for good (`deleted_for_good`). Each item's outcome is what Windows reports for it: `moved` only when it made the
 item's copy in the Recycle Bin, and `deleted_for_good` (said first, `ok` false) should it ever
 remove one without. The plan's id carries a check of the saved plan, so a plan file changed by
 anyone after it was made is refused. Online-only OneDrive files, and folders holding one, are left
