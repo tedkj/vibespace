@@ -2555,7 +2555,7 @@ const FINISH: Cmd = Cmd {
     result: "summary, move_id, action (finish or put_back: what the journal's step calls for, as the window's button), outcome (finished, put_back, nothing_to_do, or stuck), folder, to, sides [ { place, path, state } ] (when it could not go on: where each side is now, looked at; place_values, state_values), notes [ text ]. error when it was not done: refused stuck (detail says why in the engine's words; forget drops the record, as the window's Forget this record), refused journal_place (the journal names a place VibeSpace never moves: nothing done), stopped (both kept, the journal too), busy (the window or another command works on that move), refused moved (that move finished: nothing to do).",
     notes: &[
         "finish acts on the journal as it is on disk when it starts, under the move's lock, and looks at everything it will touch before it touches anything, as the window's Finish and Put it back do. It holds the folders the original and the copy are in, as apply does, and removes by handle as apply does.",
-        "What finish trusts of a journal (a file any program of this account could write): only what it can check. The places it names must not be folders VibeSpace never moves; the original and the copy must have the identities it records; Put it back removes the copy only when every file of it, and every named stream of each, is a copy of its namesake in the original cut short at most (equal; shorter and reading the same as its start; or of its length, reading the same up to a point and zeros from there to its end, the shape a copy cut inside a file leaves), so removing it loses no byte, and only while it is still the folder of the identity the journal records, judged on the handle that removes it. A copy that reads otherwise is kept with the journal and the answer is stuck, with where each side is (the original is in its place: if nothing in the copy is needed, remove the copy and finish again); one that could not be read (a program holds a file of it without sharing) is kept the same way: close that program and finish again. The files are not held between that reading and the removal: a program of this account that changes one in that instant could as well delete the folder itself. Finish removes the original only after every file of it is read and found in the copy. A move back that is put back removes the folder it was copying back by its identity: that folder is named after the move, beside the link, and the copy stays the data.",
+        "What finish trusts of a journal (a file any program of this account could write): only what it can check. The places it names must not be folders VibeSpace never moves; the original and the copy must have the identities it records; Put it back removes the copy only when no folder of it carries a named stream (VibeSpace never copies a folder's streams) and every file of it, and every named stream of each, is a copy of its namesake in the original cut short at most (equal; shorter and reading the same as its start; or of its length, reading the same up to a point and zeros from there to its end, the shape a copy cut inside a file leaves), so removing it loses no byte, and only while it is still the folder of the identity the journal records, judged on the handle that removes it. A copy that reads otherwise is kept with the journal and the answer is stuck, with where each side is (the original is in its place: if nothing in the copy is needed, remove the copy and finish again); one that could not be read (a program holds a file of it without sharing) is kept the same way: close that program and finish again. The files are not held between that reading and the removal: a program of this account that changes one in that instant could as well delete the folder itself. Finish removes the original only after every file of it is read and found in the copy. A move back that is put back removes the folder it was copying back by its identity: that folder is named after the move, beside the link, and the copy stays the data.",
     ],
     values: &[("outcome", MOVE_OUTCOMES), ("place", SIDE_PLACES), ("state", SIDE_STATES)],
     startable: true,
@@ -2568,8 +2568,9 @@ const FORGET: Cmd = Cmd {
     name: "forget",
     purpose: "Forget VibeSpace's record of a move that did not finish, as the window's Forget this record: only its journal file goes and nothing on the disk is touched; what is left where (the original, the copy, a link) stays as it is, yours to keep or remove by hand, and VibeSpace can no longer finish it, put it back or move it back.",
     args: &[MOVE_ID],
-    examples: &["forget 3fa2c1"],
-    result: "summary, move_id, outcome (forgotten or nothing_to_do), folder, to, copy_holds_more (true: the copy holds files the original does not, or that could not be told, so once the record goes nothing in VibeSpace points to the only place of them; false: the original holds all of it; null: no copy of VibeSpace's, or its folders are not on this PC), sides [ { place, path, state } ] (each place as it is, left as it is; empty when its folders are not on this PC).",
+    examples: &["forget 3fa2c1", "forget 3fa2c1 --max 5m"],
+    options: &[Opt::value("--max", Type::Duration { min_ms: 1000, max_ms: 600_000 }, Def::Text("110s"), "How long forget reads the copy against the original to say copy_holds_more (every file and stream: a big copy takes a while). Past it the read stops, copy_holds_more is null and the summary says so, and the record is forgotten anyway. At most 10m.")],
+    result: "summary, move_id, outcome (forgotten or nothing_to_do), folder, to, copy_holds_more (true: the copy holds files the original does not, or that could not be told, so once the record goes nothing in VibeSpace points to the only place of them; false: the original holds all of it; null: no copy of VibeSpace's, its folders are not on this PC, or the read did not end within --max), sides [ { place, path, state } ] (each place as it is, left as it is; empty when its folders are not on this PC).",
     notes: &["A finished move's record is never forgotten (refused, moved): it is what Move back works from, and the window never offers that. The window offers Forget once Finish or Put it back could not go on; forget does it when asked."],
     values: &[("outcome", MOVE_OUTCOMES), ("place", SIDE_PLACES), ("state", SIDE_STATES)],
     ..Cmd::EMPTY
@@ -2620,7 +2621,7 @@ pub enum MoveLine {
     PlanBack { id: String, max: Duration },
     Apply { plan: String, max: Duration },
     Finish { id: String, max: Duration },
-    Forget { id: String },
+    Forget { id: String, max: Duration },
     Status(OsString),
     Stop(String),
     Runs(usize),
@@ -2682,7 +2683,7 @@ fn move_line(p: &core::Parsed) -> Result<MoveLine, Usage> {
             MoveLine::Apply { plan: first.and_then(|a| a.to_str()).unwrap_or_default().to_string(), max: move_max(p)? }
         }
         "finish" => MoveLine::Finish { id: id_of(p.args.first())?, max: move_max(p)? },
-        "forget" => MoveLine::Forget { id: id_of(p.args.first())? },
+        "forget" => MoveLine::Forget { id: id_of(p.args.first())?, max: move_max(p)? },
         "status" => MoveLine::Status(p.args.first().cloned().unwrap_or_default()),
         "stop" => MoveLine::Stop(p.args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default()),
         _ => MoveLine::Runs(p.number("--limit").map_or(20, |n| usize::try_from(n).unwrap_or(usize::MAX))),
@@ -3851,7 +3852,7 @@ fn finish_move(id: &str, s: &Services, b: &Brakes, tell: &(dyn Fn(&crate::reloca
 }
 
 /// `forget <move id>`: the window's Forget this record (`run::forget`): only the journal file goes.
-fn forget_move(id: &str, s: &Services) -> Outcome<Res> {
+fn forget_move(id: &str, s: &Services, deadline: Instant) -> Outcome<Res> {
     use core::J;
     let (env, _journal) = match move_env(s, false) {
         Ok(x) => x,
@@ -3869,7 +3870,14 @@ fn forget_move(id: &str, s: &Services) -> Outcome<Res> {
     let sides = if on_pc { sides_j(&*s.relocate_fs, &rec) } else { J::Arr(Vec::new()) };
     // Whether the copy holds anything the original lacks: then, once the record goes, nothing in
     // VibeSpace points to the only place of it (said, not refused: the window's Forget lets it).
-    let only = if on_pc { crate::relocate::run::copy_holds_more(&*s.relocate_fs, &rec) } else { None };
+    // The read stops at the command's `--max` (A2): past it the answer is not known (null) and the
+    // record is forgotten anyway, as asked.
+    use crate::relocate::run::CopyMore;
+    let more = if on_pc { crate::relocate::run::copy_holds_more(&*s.relocate_fs, &rec, &|| Instant::now() >= deadline) } else { CopyMore::NoCopy };
+    let only = match more {
+        CopyMore::Holds(b) => Some(b),
+        CopyMore::NoCopy | CopyMore::Stopped => None,
+    };
     let (outcome, error) = match crate::relocate::run::forget(&env, &rec) {
         Ok(t) if t.starts_with("Nothing to forget") => ("nothing_to_do", None),
         Ok(_) => ("forgotten", None),
@@ -3884,6 +3892,9 @@ fn forget_move(id: &str, s: &Services) -> Outcome<Res> {
     .to_string();
     if only == Some(true) && outcome == "forgotten" {
         summary.push_str(" The copy holds files the original does not (or that could not be told): it stays where it is, and is the only place of them.");
+    }
+    if more == CopyMore::Stopped {
+        summary.push_str(" The copy was not read to its end within --max, so whether it holds files the original does not is not known (copy_holds_more null); it stays where it is.");
     }
     let res = Res::J(J::result(summary, vec![("move_id", J::from(id)), ("outcome", J::from(outcome)), ("folder", path_j(&rec.source())), ("to", path_j(&rec.target())), ("copy_holds_more", J::from(only)), ("sides", sides)]));
     Outcome { result: Some(res), error }
@@ -4444,7 +4455,7 @@ fn moving(m: MoveLine, call: &Call, s: &Services, journal_off_pc: bool) -> Outco
             let b = Brakes::new(Instant::now() + max, false, None);
             finish_move(&id, s, &b, &|_| {})
         }
-        MoveLine::Forget { id } => forget_move(&id, s),
+        MoveLine::Forget { id, max } => forget_move(&id, s, Instant::now() + max),
         MoveLine::Status(_) | MoveLine::Stop(_) | MoveLine::Runs(_) => Outcome::fail(Failure::new("internal", INTERNAL)),
     }
 }
@@ -4462,7 +4473,7 @@ fn relocate_disk(home: Option<&Path>) -> Arc<dyn crate::relocate::fs::Fs> {
         let (a, b) = (crate::scan::normalize(Path::new(a)), crate::scan::normalize(Path::new(b)));
         let home = crate::scan::normalize(home);
         if crate::relocate::within(&a, &home) && crate::relocate::within(&b, &home) && !crate::relocate::within(&a, &b) && !crate::relocate::within(&b, &a) {
-            let vol = |root: &str| crate::relocate::win::Volume { root: root.into(), kind: 3, fs: "NTFS".into(), flags: 0x80, free: 1 << 40, cluster: 4096, usb: Some(false) };
+            let vol = |root: &str| crate::relocate::win::Volume { root: root.into(), kind: 3, fs: "NTFS".into(), flags: 0x80 | 0x0004_0000, free: 1 << 40, cluster: 4096, usb: Some(false) };
             let f = crate::relocate::fs::Faulty::new();
             f.drive(&a, vol("A:\\"), 0xA1);
             f.drive(&b, vol("B:\\"), 0xB2);

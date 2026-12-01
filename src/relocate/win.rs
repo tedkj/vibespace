@@ -599,16 +599,31 @@ pub fn remove_tree_if(path: &Path, is: &dyn Fn(&Item) -> bool) -> io::Result<boo
     }
     // SAFETY: the handle opened above (attribute writing and DELETE), structs of the sizes given.
     unsafe {
-        if it.attrs & 1 != 0 {
-            let b = FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: (it.attrs & !1).max(0x80) };
-            SetFileInformationByHandle(h.0, FileBasicInfo, (&b as *const FILE_BASIC_INFO).cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32);
-        }
+        let set = |a: u32| {
+            let b = FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: settable_attributes(a) };
+            SetFileInformationByHandle(h.0, FileBasicInfo, (&b as *const FILE_BASIC_INFO).cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32)
+        };
+        let cleared = it.attrs & 1 != 0 && set(it.attrs & !1) != 0;
         let d = FILE_DISPOSITION_INFO { DeleteFile: true };
         if SetFileInformationByHandle(h.0, FileDispositionInfo, (&d as *const FILE_DISPOSITION_INFO).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) == 0 {
-            return Err(io::Error::last_os_error());
+            let e = io::Error::last_os_error();
+            // The folder stays: so does its read-only mark (A4, as `remove_dir` puts it back).
+            if cleared {
+                set(it.attrs);
+            }
+            return Err(e);
         }
     }
     Ok(true)
+}
+
+/// The attributes a program may set, of `a` (read-only, hidden, system, archive, temporary,
+/// offline, not indexed; the rest is the file system's), as `FILE_BASIC_INFO` takes them: none of
+/// them is FILE_ATTRIBUTE_NORMAL (0x80), never a numeric max (a read-only folder, 0x11, is put
+/// back read-only: 0x01).
+pub fn settable_attributes(a: u32) -> u32 {
+    let x = a & 0x3127;
+    if x == 0 { 0x80 } else { x }
 }
 
 /// What an open file says of itself (`item`'s facts, through its handle): the command line proves

@@ -88,10 +88,13 @@ it (a journal is a file any program of your account could write): Put it back re
 only when every file of it, and every named stream of each, is a copy of its namesake in the
 original cut short at most (equal; shorter and reading the same as its start; or of its length,
 reading the same up to a point and zeros from there on, the shape a copy cut inside a file leaves),
-so removing it loses no byte; else it keeps the copy and its record and answers `stuck` (the
-original is in its place: if nothing in the copy is needed, remove the copy and run `finish` again;
-if a file could not be read because a program holds it, close the program and run `finish` again); Finish removes the original only after every file of it is read
-and found in the copy. Like `recycle`, the moves run from an ordinary shell
+and no folder of it carries a named stream (VibeSpace never copies a folder's streams), so removing
+it loses no byte; else it keeps the copy and its record and answers `stuck` (the original is in its
+place: if nothing in the copy is needed, remove the copy and run `finish` again; if a file could
+not be read because a program holds it, close the program and run `finish` again). Finish removes
+the original only after every file of it is read and found in the copy. `forget` reads the copy
+the same way to say whether it holds anything the original does not, up to its `--max`; past it
+the answer says so and the record goes anyway. Like `recycle`, the moves run from an ordinary shell
 only (`elevated` otherwise): the window moves with your own rights and has no administrator route
 for a move.
 

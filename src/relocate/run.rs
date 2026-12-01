@@ -712,15 +712,33 @@ fn drop_copy(fs: &dyn Fs, j: &Journal, rec: &Record, live: bool, w: &Watch) -> R
 /// (Differs), no answer (Unknown: a file in use, unreadable), or `w`'s stop (Stopped). Told as it
 /// goes and stopped as the check before the original goes is (`w`: the window's Stop, `--max`).
 fn copy_within(fs: &dyn Fs, copy: &Path, original: &Path, w: &Watch) -> Result<(), Odd> {
-    let c = super::walk(fs, copy, &|| false).map_err(|e| Odd::Unknown(format!("{} could not be read: {e}", show(copy))))?;
+    // The walks take the caller's stop too: a tree of very many files stops before it is read.
+    let stopped_or = |what: String| if (w.stop)() { Odd::Stopped } else { Odd::Unknown(what) };
+    let c = super::walk(fs, copy, w.stop).map_err(|e| stopped_or(format!("{} could not be read: {e}", show(copy))))?;
     if let Some(n) = c.links.iter().chain(&c.special).next() {
         return Err(Odd::Differs(format!("{n} in it is a link or a special file")));
     }
     if c.online > 0 {
         return Err(Odd::Differs("it holds online-only files".into()));
     }
-    let o = super::walk(fs, original, &|| false).map_err(|e| Odd::Unknown(format!("the original could not be read: {e}")))?;
+    let o = super::walk(fs, original, w.stop).map_err(|e| stopped_or(format!("the original could not be read: {e}")))?;
     let have: std::collections::HashMap<&[u16], &Item> = o.items.iter().map(|i| (i.rel.as_slice(), i)).collect();
+    // Streams are asked only where the copy's volume keeps them (A3: FILE_NAMED_STREAMS; FAT and
+    // exFAT keep none, and some answer the question with an error of their own). A volume that
+    // cannot be asked is asked about its streams anyway.
+    let streams_kept = fs.volume(copy).map_or(true, |v| v.flags & 0x0004_0000 != 0);
+    let folder_streams = |p: &Path, what: String| -> Result<(), Odd> {
+        match fs.streams(p) {
+            Ok(v) if v.is_empty() => Ok(()),
+            // The engine makes a copy's folders new (CreateDirectoryW) and never copies a folder's
+            // streams: a folder of the copy with one is no folder it made (A1).
+            Ok(_) => Err(Odd::Differs(format!("{what} holds a stream the original does not"))),
+            Err(e) => Err(Odd::Unknown(format!("{what} could not be read ({})", win::describe(&e)))),
+        }
+    };
+    if streams_kept {
+        folder_streams(copy, "the copy's folder".into())?;
+    }
     let files = c.items.iter().filter(|i| !i.dir).count() as u64;
     let bytes: u64 = c.items.iter().filter(|i| !i.dir).map(|i| i.size).sum();
     let tell = |done: u64, at: u64, name: Option<String>| {
@@ -747,12 +765,15 @@ fn copy_within(fs: &dyn Fs, copy: &Path, original: &Path, w: &Watch) -> Result<(
             None => return Err(Odd::Differs(format!("{} in the copy is not in the original", it.name()))),
         }
         if it.dir {
+            if streams_kept {
+                folder_streams(&it.path(copy), format!("{} in the copy", it.name()))?;
+            }
             continue;
         }
         tell(done, at, Some(it.name()));
         let (pc, po) = (it.path(copy), it.path(original));
         let mut sides = vec![(pc.clone(), po.clone())];
-        let named = fs.streams(&pc).map_err(|e| Odd::Unknown(format!("{} could not be read ({})", it.name(), win::describe(&e))))?;
+        let named = if streams_kept { fs.streams(&pc).map_err(|e| Odd::Unknown(format!("{} could not be read ({})", it.name(), win::describe(&e))))? } else { Vec::new() };
         for s in named {
             let with = |p: &Path| {
                 let mut x = p.as_os_str().to_os_string();
@@ -777,24 +798,39 @@ fn copy_within(fs: &dyn Fs, copy: &Path, original: &Path, w: &Watch) -> Result<(
     Ok(())
 }
 
-/// Whether the copy of a move that did not finish holds anything that is nowhere else: None when
-/// there is no copy that is VibeSpace's; Some(false) when the original (at the old path or aside)
-/// holds every entry of it (`copy_within`); Some(true) when it does not, or that cannot be told.
-/// Looks, changes nothing (the command line's `forget` says it before the record goes).
-pub fn copy_holds_more(fs: &dyn Fs, rec: &Record) -> Option<bool> {
+/// What `copy_holds_more` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyMore {
+    /// No copy that is VibeSpace's.
+    NoCopy,
+    /// true: the copy holds what the original does not, or that cannot be told; false: the
+    /// original (at the old path or aside) holds every byte of it (`copy_within`).
+    Holds(bool),
+    /// `stop` said stop before the read ended: not known.
+    Stopped,
+}
+
+/// Whether the copy of a move that did not finish holds anything that is nowhere else, read
+/// until `stop` says stop (A2: a big copy takes a while). Looks, changes nothing (the command
+/// line's `forget` says it before the record goes).
+pub fn copy_holds_more(fs: &dyn Fs, rec: &Record, stop: &dyn Fn() -> bool) -> CopyMore {
     let target = rec.target();
-    let i = fs.item(&target, false).ok()?;
+    let Ok(i) = fs.item(&target, false) else { return CopyMore::NoCopy };
     if i.tag.is_some() || !rec.target_ident.as_ref().is_some_and(|x| x.same(&i.ident)) {
-        return None;
+        return CopyMore::NoCopy;
     }
     let original = if original_aside(fs, rec) == Ok(true) {
         rec.aside()
     } else if fs.item(&rec.source(), false).is_ok_and(|s| s.tag.is_none() && s.ident.same(&rec.source_ident)) {
         rec.source()
     } else {
-        return Some(true);
+        return CopyMore::Holds(true);
     };
-    Some(copy_within(fs, &target, &original, &quiet()).is_err())
+    match copy_within(fs, &target, &original, &Watch { stop, beat: None }) {
+        Ok(()) => CopyMore::Holds(false),
+        Err(Odd::Stopped) => CopyMore::Stopped,
+        Err(_) => CopyMore::Holds(true),
+    }
 }
 
 /// Finish a move forward (phases Linking and Removing): the copy must be ours; our link is
