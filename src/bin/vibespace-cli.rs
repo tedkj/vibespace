@@ -1,6 +1,7 @@
 // VibeSpace-cli.exe: VibeSpace's command line for scripts and AI agents, a console program beside
-// the window's exe (which takes no options). Read-only: it lists the drives and scans folders with
-// the window's scanner and prints one JSON document (src/cli.rs). It never opens a window.
+// the window's exe (which takes no options). It lists the drives, scans folders with the window's
+// scanner, moves files to the Recycle Bin and folders to another drive with the window's own
+// engines, and prints one JSON document (src/cli.rs). It never opens a window.
 
 fn main() {
     // DLL hardening, first of all, as in the window's exe (VibeLink LINK-1): every DLL loaded from

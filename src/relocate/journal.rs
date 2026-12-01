@@ -156,20 +156,22 @@ impl Journal {
     /// does not count).
     pub fn lock(&self, id: &str) -> io::Result<Option<Lock>> {
         use std::os::windows::fs::OpenOptionsExt;
-        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link planted at the lock's name is opened as itself, so
+        // the delete on close is of that name, never of where it leads; and it is refused.
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000 | 0x0020_0000;
         const ACCESS: u32 = 0x8000_0000 | 0x4000_0000 | 0x0001_0000; // read, write, delete
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(format!("{id}.lock"));
         for _ in 0..10 {
             match std::fs::OpenOptions::new().read(true).write(true).access_mode(ACCESS).create(true).truncate(false).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(&path) {
-                Ok(f) => return Ok(Some(Lock { _file: f })),
+                Ok(f) => return no_link(f).map(|f| Some(Lock { _file: f })),
                 // Held (32), or a lock just closed whose file is still being deleted (5).
                 Err(e) if matches!(e.raw_os_error(), Some(32 | 5)) => std::thread::sleep(std::time::Duration::from_millis(25)),
                 Err(e) => return Err(e),
             }
         }
         match std::fs::OpenOptions::new().read(true).write(true).access_mode(ACCESS).create(true).truncate(false).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(&path) {
-            Ok(f) => Ok(Some(Lock { _file: f })),
+            Ok(f) => no_link(f).map(|f| Some(Lock { _file: f })),
             Err(e) if e.raw_os_error() == Some(32) => Ok(None),
             Err(e) => Err(e),
         }
@@ -224,6 +226,22 @@ impl Journal {
         }
         unreachable!()
     }
+}
+
+/// A lock file that is a link (opened as itself) is no lock of ours (L3): refused; closing it
+/// removes the link's own name only.
+fn no_link(f: std::fs::File) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::MetadataExt;
+    lock_attributes(f.metadata()?.file_attributes())?;
+    Ok(f)
+}
+
+/// The judge of an opened lock file's attributes: a reparse point (a link) is refused.
+pub fn lock_attributes(attrs: u32) -> io::Result<()> {
+    if attrs & 0x400 != 0 {
+        return Err(io::Error::other("its lock file is a link"));
+    }
+    Ok(())
 }
 
 /// The most a journal file is read (IN-VibeSpace-7): its fields, two paths and a folder's

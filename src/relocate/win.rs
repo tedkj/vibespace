@@ -572,6 +572,139 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
     remove_dir(path)
 }
 
+/// `remove_tree`, judged on the handle that removes the folder itself: opened as itself for
+/// DELETE (never through a link), `is` asked of what it is; its entries go as `remove_tree` takes
+/// them, then the folder by that same handle. Ok(false): it is not what `is` accepts, nothing
+/// removed.
+pub fn remove_tree_if(path: &Path, is: &dyn Fn(&Item) -> bool) -> io::Result<bool> {
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo, SYNCHRONIZE, SetFileInformationByHandle};
+    let h = open(path, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, BACKUP | OPEN_REPARSE)?;
+    let it = item_of(&h)?;
+    if !is(&it) {
+        return Ok(false);
+    }
+    if it.dir && it.tag.is_none() {
+        for e in list(path)? {
+            use std::os::windows::ffi::OsStringExt;
+            let p = path.join(std::ffi::OsString::from_wide(&e.name));
+            let link = e.attrs & 0x400 != 0 && e.tag & 0x2000_0000 != 0;
+            if e.attrs & 0x10 != 0 && !link {
+                remove_tree(&p)?;
+            } else if e.attrs & 0x10 != 0 {
+                remove_dir(&p)?;
+            } else {
+                remove_file(&p)?;
+            }
+        }
+    }
+    // SAFETY: the handle opened above (attribute writing and DELETE), structs of the sizes given.
+    unsafe {
+        if it.attrs & 1 != 0 {
+            let b = FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: (it.attrs & !1).max(0x80) };
+            SetFileInformationByHandle(h.0, FileBasicInfo, (&b as *const FILE_BASIC_INFO).cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32);
+        }
+        let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+        if SetFileInformationByHandle(h.0, FileDispositionInfo, (&d as *const FILE_DISPOSITION_INFO).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(true)
+}
+
+/// What an open file says of itself (`item`'s facts, through its handle): the command line proves
+/// with it that what it opened as itself is the identity a journal or a plan recorded.
+pub fn item_of_file(f: &std::fs::File) -> io::Result<Item> {
+    use std::os::windows::io::AsRawHandle;
+    let h = std::mem::ManuallyDrop::new(Handle(f.as_raw_handle() as _));
+    item_of(&h)
+}
+
+/// The file (or named stream: `path:name:$DATA`) `copy` is a copy of `original` cut short at most
+/// (H1, M-A): shorter, it reads the same as the original's start; of the original's length, it
+/// reads the same up to a point and is zeros from there to its end (`CopyFile2` sizes the
+/// destination up front, so a copy cut inside a file has the full length and a zero tail). Anything
+/// else is Ok(Some(false)). Both opened as themselves (a link is never followed: it reads as no
+/// file); the copy held against writers while it is read, the original shared for writing too (a
+/// program may have it open: only the copy is ever removed: L-1). Ok(None): `stop` said stop.
+pub fn same_prefix(copy: &Path, original: &Path, stop: &dyn Fn() -> bool) -> io::Result<Option<bool>> {
+    use std::io::Read;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let opened = |p: &Path, share: u32| -> io::Result<std::fs::File> {
+        let mut v = verbatim(p);
+        v.pop();
+        let f = std::fs::OpenOptions::new().read(true).share_mode(share).custom_flags(OPEN_REPARSE | 0x0800_0000).open(PathBuf::from(std::ffi::OsString::from_wide(&v)))?;
+        if f.metadata()?.file_attributes() & (0x400 | 0x10) != 0 {
+            return Err(io::Error::other("not a plain file"));
+        }
+        Ok(f)
+    };
+    let (mut c, mut o) = (opened(copy, 1 | 4)?, opened(original, 1 | 2 | 4)?);
+    let (cl, ol) = (c.metadata()?.len(), o.metadata()?.len());
+    if cl > ol {
+        return Ok(Some(false));
+    }
+    let (mut a, mut b) = (vec![0u8; CHUNK], vec![0u8; CHUNK]);
+    let mut left = cl;
+    // Past the first difference (same length only), every byte of the copy must be zero.
+    let mut tail = false;
+    while left > 0 {
+        if stop() {
+            return Ok(None);
+        }
+        let n = (left as usize).min(CHUNK);
+        c.read_exact(&mut a[..n])?;
+        if tail {
+            if a[..n].iter().any(|&x| x != 0) {
+                return Ok(Some(false));
+            }
+        } else {
+            o.read_exact(&mut b[..n])?;
+            if let Some(k) = a[..n].iter().zip(&b[..n]).position(|(x, y)| x != y) {
+                if cl != ol || a[k..n].iter().any(|&x| x != 0) {
+                    return Ok(Some(false));
+                }
+                tail = true;
+            }
+        }
+        left -= n as u64;
+    }
+    Ok(Some(true))
+}
+
+/// The named streams of a file (`:name:$DATA`, as Windows names them), its unnamed one left out
+/// (L-3: a copy file's streams are proved too). None on a file system that keeps no streams.
+pub fn streams(p: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA};
+    let w = verbatim(p);
+    // SAFETY: plain data, filled by the calls.
+    let mut d: WIN32_FIND_STREAM_DATA = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-ended path and the struct the info level names.
+    let h = unsafe { FindFirstStreamW(w.as_ptr(), FindStreamInfoStandard, (&mut d as *mut WIN32_FIND_STREAM_DATA).cast(), 0) };
+    if h == INVALID_HANDLE_VALUE {
+        let e = io::Error::last_os_error();
+        // ERROR_HANDLE_EOF: no stream at all; ERROR_INVALID_PARAMETER / NOT_SUPPORTED: none kept.
+        return if matches!(e.raw_os_error(), Some(38 | 87 | 50)) { Ok(Vec::new()) } else { Err(e) };
+    }
+    let mut out = Vec::new();
+    loop {
+        let n = d.cStreamName.iter().position(|&c| c == 0).unwrap_or(d.cStreamName.len());
+        let name = &d.cStreamName[..n];
+        if name != "::$DATA".encode_utf16().collect::<Vec<u16>>().as_slice() {
+            out.push(std::ffi::OsString::from_wide(name));
+        }
+        // SAFETY: the open find handle and the struct.
+        if unsafe { FindNextStreamW(h, (&mut d as *mut WIN32_FIND_STREAM_DATA).cast()) } == 0 {
+            break;
+        }
+    }
+    // SAFETY: the find handle opened above.
+    unsafe { FindClose(h) };
+    Ok(out)
+}
+
 /// Remove an empty folder (or a junction itself). A read-only one (a customized folder) has
 /// the mark cleared for the removal, and put back when the removal still fails.
 pub fn remove_dir(path: &Path) -> io::Result<()> {

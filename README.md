@@ -58,6 +58,42 @@ end in `.json`, when its folder does not exist, when it would land in VibeSpace'
 | `scan <folder> [--depth N] [--top N] [--files N] [--types N] [--metric disk\|size] [--ext mp4]... [--csv file.csv] [--max 110s]` | Scans a folder or drive with the window's scanner: a summary in numbers, the drive's free space, totals, the biggest folders as a tree (2 000 folders at most), the largest files (of the `--ext` types if given), the file types, and optionally the window's CSV of the 1 000 largest |
 | `moves [--limit N]` | The folders VibeSpace moved to another drive, and any move or move back that did not finish (its journal, read only) |
 | `recycle plan <path>...` / `recycle apply <plan id>` / `recycle history` | The window's **Move to Recycle Bin**, in two steps: `plan` looks at each file and folder (a folder's size and contents with the window's scanner) and saves a plan; `apply` checks each again and moves the ones still exactly as planned to the Recycle Bin |
+| `plan move <folder> --to <folder>` / `plan move-back <move id>` | The window's **Move to another drive** and **Move back** plan dialog: what goes where, its size, the room left after it, the link that is left, and what is in the way (in words); saves a plan when it can be moved |
+| `apply <plan id> [--max 110s]` | Carries the plan out once with the window's own engine and journal: every file copied, read back and checked, then the original replaced by a link (a move back: the link by the folder) |
+| `finish <move id>` / `forget <move id>` | A move that did not finish (a kill, a power cut): the window's **Finish** or **Put it back**, whichever its journal calls for; or **Forget this record** (only the journal goes) |
+| `start apply\|finish ...` / `status <run>` / `stop <run>` / `runs` | A move in the background, as long as it takes (up to 24 h); `stop` cancels while files are copied and stops the check before the original goes, as the window's Cancel and Stop |
+
+The moves are the window's own: the same engine, the same journal (`%LOCALAPPDATA%\com.tedkj.vibespace\moves`)
+and the same per-move lock, so a move started here can be finished, put back or moved back in the
+window and the other way round, and what a stop or a kill leaves is what the window's own
+unfinished-move handling expects (`moves` lists it; `finish` or the window's Finish completes it).
+`plan` refuses what the window refuses (Windows' and other accounts' folders, OneDrive, a link or
+links inside, the same drive, a network or removable destination, too little room, files in use:
+`refusals` names each with a word and the window's sentence); to learn which programs have files
+open it asks Windows' Restart Manager, as the window does (it reads the list and never closes
+anything; Windows keeps a short-lived session entry under `HKCU\Software\Microsoft\RestartManager`
+while it asks). `apply` takes only a plan id; the plan's id carries a check of the saved plan, and
+everything the plan saw (the folder's and the destination's identities, where the copy goes, its
+drive and file system) is looked at again and must match (`changed` otherwise); what is in the
+folder at that moment is moved, as at the window's click. While a move runs, the
+folder the moved folder sits in and the folder its copy goes into (and every folder above each)
+cannot be renamed or removed: the command holds them open, so neither can be swapped for another
+place under it; the moved folder itself is held the same way while its files are copied; the
+engine may change nothing outside them, every removal goes by handle, folder by folder (a link is
+removed as the link, never followed), and the link it leaves is made by the command itself, new,
+inside the held folder, leading where the plan said. Inside the moved folder the copy reads by
+path, as the window does; a folder swapped for a link there is found by the compare before the
+original goes, which puts everything back. `finish` trusts a journal only as far as it can check
+it (a journal is a file any program of your account could write): Put it back removes the copy
+only when every file of it, and every named stream of each, is a copy of its namesake in the
+original cut short at most (equal; shorter and reading the same as its start; or of its length,
+reading the same up to a point and zeros from there on, the shape a copy cut inside a file leaves),
+so removing it loses no byte; else it keeps the copy and its record and answers `stuck` (the
+original is in its place: if nothing in the copy is needed, remove the copy and run `finish` again;
+if a file could not be read because a program holds it, close the program and run `finish` again); Finish removes the original only after every file of it is read
+and found in the copy. Like `recycle`, the moves run from an ordinary shell
+only (`elevated` otherwise): the window moves with your own rights and has no administrator route
+for a move.
 
 `recycle` works on fixed drives of this PC only (judged from the path before anything is opened; a
 removable, network or mapped drive has no Recycle Bin). Windows itself would delete an item for
@@ -143,11 +179,16 @@ A real run, trimmed where it says `...`:
 }
 ```
 
-It is read-only: it never deletes, moves or links anything (that stays in the window) and writes
-nothing but the `--out` and `--csv` files. It reads VibeSpace's move journal (`moves`) and its
-"Scanned lately" list (to know which servers you scan), never changing either. It never opens a
-window, never asks for administrator rights, never checks for updates and never changes the
-window's settings. It uses the network only as a command needs it: `drives` asks every drive,
+It writes nothing but the `--out` and `--csv` files, what `recycle` sends to the Recycle Bin, what
+`apply` and `finish` move, and its own plans, runs and the move journal it shares with the window;
+what it removes is never the only copy (the Recycle Bin keeps what `recycle` sends, and a move
+removes the original only once every file of it is read and found in the copy, and `finish` removes
+an unfinished copy only once every file of it is read and found to be a copy of the original cut
+short at most; the folder a move or a move back was making when it failed, or was put back, goes by
+the identity it recorded when it made it). It reads VibeSpace's "Scanned lately" list (to know which
+servers you scan), never changing it. It never opens a window, never asks for administrator
+rights, never starts a program but its own background copy (`start`), never checks for updates
+and never changes the window's settings. It uses the network only as a command needs it: `drives` asks every drive,
 mapped network drives included, for its label and size, and `scan` reads the path you give, a
 network path too (on a server this PC already uses). Names and paths in its answers are data from
 the disk, exactly as found (a name that ends in a dot or a space included); `summary` never quotes

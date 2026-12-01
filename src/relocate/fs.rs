@@ -40,6 +40,26 @@ pub trait Fs: Send + Sync {
     fn remove_tree(&self, p: &Path) -> io::Result<()>;
     /// A named point of a move (the tests crash or change things there; the disk: nothing).
     fn checkpoint(&self, _at: &str) {}
+    /// The file (or named stream) `copy` is a copy of `original` cut short at most: it reads the
+    /// same as the original's start, or it has the original's length and reads the same up to a
+    /// point and is zeros from there to its end (the destination a copy sized up front and was cut
+    /// inside: M-A). Ok(None): `stop` said stop. `win::same_prefix`.
+    fn same_prefix(&self, copy: &Path, original: &Path, stop: &dyn Fn() -> bool) -> io::Result<Option<bool>> {
+        win::same_prefix(copy, original, stop)
+    }
+    /// The named streams of a file (`:name:$DATA`), its unnamed one left out (`win::streams`).
+    fn streams(&self, p: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+        win::streams(p)
+    }
+    /// Remove the tree at `p` only while what `p` names is what `is` accepts. Ok(false): it is
+    /// not, and nothing was removed. The disk judges it on the handle that removes the folder
+    /// itself (`win::remove_tree_if`); a seam that cannot looks first.
+    fn remove_tree_if(&self, p: &Path, is: &dyn Fn(&Item) -> bool) -> io::Result<bool> {
+        if !is(&self.item(p, false)?) {
+            return Ok(false);
+        }
+        self.remove_tree(p).map(|()| true)
+    }
 }
 
 /// The disk itself.
@@ -109,6 +129,9 @@ impl Fs for Real {
     }
     fn remove_tree(&self, p: &Path) -> io::Result<()> {
         win::remove_tree(p)
+    }
+    fn remove_tree_if(&self, p: &Path, is: &dyn Fn(&Item) -> bool) -> io::Result<bool> {
+        win::remove_tree_if(p, is)
     }
 }
 

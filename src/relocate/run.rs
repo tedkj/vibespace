@@ -514,8 +514,13 @@ fn remove_ours(fs: &dyn Fs, p: &Path, ident: Option<&win::Identity>) -> Result<O
         Err(e) if win::is_gone(&e) => Ok(None),
         Err(e) => Err(format!("{} could not be read ({})", show(p), win::describe(&e))),
         Ok(i) if i.tag.is_none() && ident.is_some_and(|x| x.same(&i.ident)) => {
-            fs.remove_tree(p).map_err(|e| format!("{} could not be removed ({})", show(p), win::describe(&e)))?;
-            Ok(None)
+            // Judged again on the handle that removes it (L1: never a fresh look by name alone).
+            let ours = |i: &win::Item| i.tag.is_none() && ident.is_some_and(|x| x.same(&i.ident));
+            match fs.remove_tree_if(p, &ours) {
+                Ok(true) => Ok(None),
+                Ok(false) => Ok(Some(format!("{} was left: it is not what VibeSpace made", show(p)))),
+                Err(e) => Err(format!("{} could not be removed ({})", show(p), win::describe(&e))),
+            }
         }
         Ok(i) if ident.is_none() && i.dir && i.tag.is_none() => match fs.remove_dir(p) {
             Ok(()) => Ok(None),
@@ -583,13 +588,20 @@ fn rename_back(fs: &dyn Fs, rec: &Record) -> Result<(), String> {
 /// both, the copy in use and the original aside; a compare that cannot tell keeps everything
 /// and the journal. Each step looks first, so it can run again after a partial run.
 pub fn put_back(fs: &dyn Fs, j: &Journal, rec: &Record, want: Option<&[Item]>) -> Result<Back, String> {
+    put_back_as(fs, j, rec, want, false, &quiet())
+}
+
+/// `put_back`; `live`: by the move itself as it fails (its copy is this run's own: a copy that is
+/// not what it made is kept with the journal), else a recovery (SPACEP-1: a copy is removed only
+/// once it is proved a copy of the original, `drop_copy`).
+fn put_back_as(fs: &dyn Fs, j: &Journal, rec: &Record, want: Option<&[Item]>, live: bool, w: &Watch) -> Result<Back, String> {
     let (src, target, aside) = (rec.source(), rec.target(), rec.aside());
     let link = our_link(fs, &src, &target)?;
     if link == Some(false) {
         // Something real at the old path: the original (never taken aside, or put back
         // already), or not ours to touch.
         match fs.item(&src, false) {
-            Ok(i) if i.ident.same(&rec.source_ident) => return drop_copy(fs, j, rec),
+            Ok(i) if i.ident.same(&rec.source_ident) => return drop_copy(fs, j, rec, live, w),
             Ok(_) => return Err(format!("{} is not the folder that was being moved: left as it is", show(&src))),
             Err(e) => return Err(format!("{} could not be read ({})", show(&src), win::describe(&e))),
         }
@@ -653,17 +665,136 @@ pub fn put_back(fs: &dyn Fs, j: &Journal, rec: &Record, want: Option<&[Item]>) -
         }
         (Some(false), _) => unreachable!("handled above"),
     }
-    drop_copy(fs, j, rec)
+    drop_copy(fs, j, rec, live, w)
 }
 
-/// The original is in its place: our copy goes, then the journal.
-fn drop_copy(fs: &dyn Fs, j: &Journal, rec: &Record) -> Result<Back, String> {
-    let mut notes = Vec::new();
-    if let Some(n) = remove_ours(fs, &rec.target(), rec.target_ident.as_ref())? {
-        notes.push(n);
+/// The original is in its place: our copy goes, then the journal. The copy goes only when it is
+/// what VibeSpace made (its identity, judged again on the handle that removes it: `remove_ours`).
+/// In a recovery (not `live`) it must also be provably a copy (SPACEP-1, H1: a journal is a file
+/// any program of the account can write, and could name any folder with its identity): every file
+/// of it reads the same as the start of its namesake in the original at the old path (`copy_within`:
+/// a file the copy was cutting when it stopped is shorter, never different), so removing it loses
+/// no byte; one that is not is kept, and so is the journal (Err, naming both places). With `live`
+/// (the move's own failure) the record and the identity are this process's own, taken from the
+/// folder it made moments ago, never read from a file: the identity is the proof. A copy that is
+/// not what VibeSpace made is left, and the journal is kept with it (SPACEP-2, L3), so no copy is
+/// ever left without a record.
+fn drop_copy(fs: &dyn Fs, j: &Journal, rec: &Record, live: bool, w: &Watch) -> Result<Back, String> {
+    let (src, target) = (rec.source(), rec.target());
+    // Nothing is left behind that needs a note: a copy left keeps its journal (Err below).
+    let ours = match fs.item(&target, false) {
+        Err(e) if win::is_gone(&e) => None,
+        Err(e) => return Err(format!("{} could not be read ({})", show(&target), win::describe(&e))),
+        Ok(i) => Some(i.tag.is_none() && rec.target_ident.as_ref().is_some_and(|x| x.same(&i.ident))),
+    };
+    if ours == Some(true)
+        && !live
+        && let Err(odd) = copy_within(fs, &target, &src, w)
+    {
+        let (t, s) = (show(&target), show(&src));
+        return Err(match odd {
+            Odd::Differs(why) => format!("The copy at {t} was kept: it is not provably a copy of the original ({}); the original is in its place at {s}. If nothing in the copy is needed, remove the copy and try again", lower(&why)),
+            Odd::Unknown(why) => format!("The copy at {t} was kept: VibeSpace could not compare it with the original ({}); the original is in its place at {s}. Close any program that holds those files, then try again", lower(&why)),
+            Odd::Stopped => format!("{STOPPED}: nothing was removed, and the journal is kept; the original is in its place at {s}, the copy at {t}"),
+        });
+    }
+    if let Some(n) = remove_ours(fs, &target, rec.target_ident.as_ref())? {
+        return Err(format!("{n}; it is kept with its journal"));
     }
     j.remove(&rec.id).map_err(|e| format!("its journal could not be removed ({})", win::describe(&e)))?;
-    Ok(Back::Put(notes))
+    Ok(Back::Put(Vec::new()))
+}
+
+/// Every entry of `copy` is in `original` under the same relative name and of the same kind, and
+/// every file of it, and every named stream of each (L-3), is a copy of its namesake there cut
+/// short at most (`Fs::same_prefix`: equal, shorter and reading the same as its start, or of its
+/// length with a zero tail); `copy` holds no link, special or online-only file. Err: a difference
+/// (Differs), no answer (Unknown: a file in use, unreadable), or `w`'s stop (Stopped). Told as it
+/// goes and stopped as the check before the original goes is (`w`: the window's Stop, `--max`).
+fn copy_within(fs: &dyn Fs, copy: &Path, original: &Path, w: &Watch) -> Result<(), Odd> {
+    let c = super::walk(fs, copy, &|| false).map_err(|e| Odd::Unknown(format!("{} could not be read: {e}", show(copy))))?;
+    if let Some(n) = c.links.iter().chain(&c.special).next() {
+        return Err(Odd::Differs(format!("{n} in it is a link or a special file")));
+    }
+    if c.online > 0 {
+        return Err(Odd::Differs("it holds online-only files".into()));
+    }
+    let o = super::walk(fs, original, &|| false).map_err(|e| Odd::Unknown(format!("the original could not be read: {e}")))?;
+    let have: std::collections::HashMap<&[u16], &Item> = o.items.iter().map(|i| (i.rel.as_slice(), i)).collect();
+    let files = c.items.iter().filter(|i| !i.dir).count() as u64;
+    let bytes: u64 = c.items.iter().filter(|i| !i.dir).map(|i| i.size).sum();
+    let tell = |done: u64, at: u64, name: Option<String>| {
+        if let Some(b) = w.beat {
+            b.set(
+                |p| {
+                    p.against = Some((done, files, at.min(bytes), bytes));
+                    if let Some(n) = name {
+                        p.file = n;
+                    }
+                },
+                false,
+            );
+        }
+    };
+    let (mut done, mut at) = (0u64, 0u64);
+    for it in &c.items {
+        if (w.stop)() {
+            return Err(Odd::Stopped);
+        }
+        match have.get(it.rel.as_slice()) {
+            Some(x) if x.dir == it.dir && (it.dir || it.size <= x.size) => {}
+            Some(_) => return Err(Odd::Differs(format!("{} in the copy is not as it is in the original", it.name()))),
+            None => return Err(Odd::Differs(format!("{} in the copy is not in the original", it.name()))),
+        }
+        if it.dir {
+            continue;
+        }
+        tell(done, at, Some(it.name()));
+        let (pc, po) = (it.path(copy), it.path(original));
+        let mut sides = vec![(pc.clone(), po.clone())];
+        let named = fs.streams(&pc).map_err(|e| Odd::Unknown(format!("{} could not be read ({})", it.name(), win::describe(&e))))?;
+        for s in named {
+            let with = |p: &Path| {
+                let mut x = p.as_os_str().to_os_string();
+                x.push(&s);
+                std::path::PathBuf::from(x)
+            };
+            sides.push((with(&pc), with(&po)));
+        }
+        for (a, b) in &sides {
+            match fs.same_prefix(a, b, w.stop) {
+                Ok(Some(true)) => {}
+                Ok(Some(false)) => return Err(Odd::Differs(format!("{} in the copy does not read the same as in the original", it.name()))),
+                Ok(None) => return Err(Odd::Stopped),
+                Err(e) if win::is_gone(&e) && a != &pc => return Err(Odd::Differs(format!("{} in the copy holds a stream the original does not", it.name()))),
+                Err(e) => return Err(Odd::Unknown(format!("{} could not be compared ({})", it.name(), win::describe(&e)))),
+            }
+        }
+        done += 1;
+        at += it.size;
+    }
+    tell(files, bytes, None);
+    Ok(())
+}
+
+/// Whether the copy of a move that did not finish holds anything that is nowhere else: None when
+/// there is no copy that is VibeSpace's; Some(false) when the original (at the old path or aside)
+/// holds every entry of it (`copy_within`); Some(true) when it does not, or that cannot be told.
+/// Looks, changes nothing (the command line's `forget` says it before the record goes).
+pub fn copy_holds_more(fs: &dyn Fs, rec: &Record) -> Option<bool> {
+    let target = rec.target();
+    let i = fs.item(&target, false).ok()?;
+    if i.tag.is_some() || !rec.target_ident.as_ref().is_some_and(|x| x.same(&i.ident)) {
+        return None;
+    }
+    let original = if original_aside(fs, rec) == Ok(true) {
+        rec.aside()
+    } else if fs.item(&rec.source(), false).is_ok_and(|s| s.tag.is_none() && s.ident.same(&rec.source_ident)) {
+        rec.source()
+    } else {
+        return Some(true);
+    };
+    Some(copy_within(fs, &target, &original, &quiet()).is_err())
 }
 
 /// Finish a move forward (phases Linking and Removing): the copy must be ours; our link is
@@ -711,7 +842,13 @@ fn finish(fs: &dyn Fs, j: &Journal, rec: &Record, keep: Original, w: &Watch) -> 
         }
         fs.flush(&target).map_err(|e| format!("{} could not write the copy to the disk for certain ({}): the original is kept at {}", drive_of(&target), win::describe(&e), show(&aside)))?;
         fs.checkpoint("flushed");
-        fs.remove_tree(&aside).map_err(|e| format!("The old copy at {} could not be removed ({})", show(&aside), win::describe(&e)))?;
+        // Judged on the handle that removes it, as `remove_ours`: the original, by the identity the
+        // journal recorded.
+        match fs.remove_tree_if(&aside, &is_original(rec)) {
+            Ok(true) => {}
+            Ok(false) => return Err(format!("{} is not the original: left as it is", show(&aside))),
+            Err(e) => return Err(format!("The old copy at {} could not be removed ({})", show(&aside), win::describe(&e))),
+        }
         fs.checkpoint("cleared");
     }
     let mut done = rec.clone();
@@ -745,7 +882,10 @@ pub fn put_back_back(fs: &dyn Fs, j: &Journal, rec: &Record) -> Result<Vec<Strin
         Err(e) => return Err(format!("{} could not be read ({})", show(&target), win::describe(&e))),
     }
     let mut notes = Vec::new();
-    if let Some(n) = remove_ours(fs, &rec.staging(), rec.staging_ident.as_ref())? {
+    // The folder copied back goes by its identity (M1): its name is bound to this move
+    // (`<source>.vsback-<id>`), so no journal can aim it at another folder; the copy is the data.
+    let staging = rec.staging();
+    if let Some(n) = remove_ours(fs, &staging, rec.staging_ident.as_ref())? {
         notes.push(n);
     }
     let mut done = rec.clone();
@@ -875,29 +1015,57 @@ pub fn recover(fs: &dyn Fs, env: &Env, rec: &Record) -> Result<String, String> {
 /// stopped by `stop` (R-SPACE-MV3-3): a Stop keeps both and the journal, in words that begin
 /// with `STOPPED`.
 pub fn recover_with(fs: &dyn Fs, env: &Env, rec: &Record, stop: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<String, String> {
+    let (src, target) = (show(&rec.source()), show(&rec.target()));
+    recover_parts(fs, env, rec, stop, progress).map(|(how, notes)| {
+        let said = match how {
+            Recovered::Nothing => return format!("Nothing to do: the move of {src} was finished in another VibeSpace window"),
+            Recovered::PutBack => format!("Put back: {src} is as it was"),
+            Recovered::Finished => format!("Finished: {src} leads to {target}"),
+            Recovered::BackPutBack => format!("Put back: {src} still leads to {target}"),
+            Recovered::BackFinished => format!("Finished: {src} is back on its own drive"),
+        };
+        if notes.is_empty() { said } else { format!("{said} ({})", notes.join("; ")) }
+    })
+}
+
+/// What a recovery did (`recover_parts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovered {
+    /// Nothing to do: finished meanwhile (or gone).
+    Nothing,
+    /// A move put back: as it was.
+    PutBack,
+    /// A move finished: the old path leads to the copy.
+    Finished,
+    /// A move back put back: still moved.
+    BackPutBack,
+    /// A move back finished: back on its own drive.
+    BackFinished,
+}
+
+/// `recover_with` with what it did and its notes apart (the command line carries them as fields,
+/// never parsed from a sentence).
+pub fn recover_parts(fs: &dyn Fs, env: &Env, rec: &Record, stop: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<(Recovered, Vec<String>), String> {
     let beat = Beat::with(progress, Progress { finishing: true, ..Progress::default() });
     let halt = || stop.load(Ordering::Relaxed);
     let w = Watch { stop: &halt, beat: Some(&beat) };
     let j = journal(env).map_err(|f| f.why)?;
     let _lock = lock(j, &rec.id)?;
-    let (src, target) = (show(&rec.source()), show(&rec.target()));
     let Some(rec) = j.read(&rec.id).map_err(|e| format!("Its journal could not be read again ({e})"))? else {
-        return Ok(format!("Nothing to do: the move of {src} was finished in another VibeSpace window"));
+        return Ok((Recovered::Nothing, Vec::new()));
     };
     if let Some(why) = super::journal_refusal(fs, env, &rec) {
         return Err(format!("Nothing was done, and its journal is kept: {}", lower(&why)));
     }
-    let with = |s: String, notes: Vec<String>| if notes.is_empty() { s } else { format!("{s} ({})", notes.join("; ")) };
-    let finished = |n: Vec<String>| with(format!("Finished: {src} leads to {target}"), n);
     match rec.phase {
-        Phase::Copying | Phase::Aside => put_back(fs, j, &rec, None).map(|b| match b {
-            Back::Put(n) => with(format!("Put back: {src} is as it was"), n),
-            Back::Finished(n) => finished(n),
+        Phase::Copying | Phase::Aside => put_back_as(fs, j, &rec, None, false, &w).map(|b| match b {
+            Back::Put(n) => (Recovered::PutBack, n),
+            Back::Finished(n) => (Recovered::Finished, n),
         }),
-        Phase::Linking | Phase::Removing => finish(fs, j, &rec, Original::Remove, &w).map(finished),
-        Phase::BackCopying | Phase::BackAside => put_back_back(fs, j, &rec).map(|n| with(format!("Put back: {src} still leads to {target}"), n)),
-        Phase::BackSwapped => finish_back(fs, j, &rec, true).map(|n| with(format!("Finished: {src} is back on its own drive"), n)),
-        Phase::Done => Ok(format!("Nothing to do: the move of {src} was finished in another VibeSpace window")),
+        Phase::Linking | Phase::Removing => finish(fs, j, &rec, Original::Remove, &w).map(|n| (Recovered::Finished, n)),
+        Phase::BackCopying | Phase::BackAside => put_back_back(fs, j, &rec).map(|n| (Recovered::BackPutBack, n)),
+        Phase::BackSwapped => finish_back(fs, j, &rec, true).map(|n| (Recovered::BackFinished, n)),
+        Phase::Done => Ok((Recovered::Nothing, Vec::new())),
     }
 }
 
@@ -992,7 +1160,7 @@ pub fn forget(env: &Env, rec: &Record) -> Result<String, String> {
 /// A failure during a move before its link exists: put back by the same code a crash is
 /// recovered with.
 fn rollback(fs: &dyn Fs, j: &Journal, rec: &Record, why: String, back: bool) -> Failed {
-    let r = if back { put_back_back(fs, j, rec) } else { put_back(fs, j, rec, None).map(|b| match b { Back::Put(n) | Back::Finished(n) => n }) };
+    let r = if back { put_back_back(fs, j, rec) } else { put_back_as(fs, j, rec, None, true, &quiet()).map(|b| match b { Back::Put(n) | Back::Finished(n) => n }) };
     match r {
         Ok(notes) if notes.is_empty() => Failed { why: format!("{why}: nothing changed"), kept: false },
         Ok(notes) => Failed { why: format!("{why}: nothing changed ({})", notes.join("; ")), kept: false },
@@ -1019,9 +1187,17 @@ pub fn move_folder(fs: &dyn Fs, env: &Env, req: &Request, cancel: &AtomicBool, p
 /// while checking the copy against the original) are two flags, so a Cancel that lands as the
 /// copy ends is ignored as it always was, never read as a Stop (R-SPACE-MV4-2).
 pub fn move_folder_with(fs: &dyn Fs, env: &Env, req: &Request, stop: &AtomicBool, check: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Moved, Failed> {
-    let j = journal(env)?;
+    journal(env)?;
     // The plan is a plan: everything is looked at again, right now.
     let plan: Plan = super::plan(fs, env, req, &|| stop.load(Ordering::Relaxed));
+    move_planned(fs, env, plan, stop, check, progress)
+}
+
+/// `move_folder_with` from a plan made just now by `super::plan` with the same `fs` and `env`
+/// (the command line's `apply` makes it, compares it with the plan it saved, then hands it here,
+/// so the folder taken aside is the one its plan bound). Refused when the plan has refusals.
+pub fn move_planned(fs: &dyn Fs, env: &Env, plan: Plan, stop: &AtomicBool, check: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Moved, Failed> {
+    let j = journal(env)?;
     if let Some(r) = plan.refusals.first() {
         return Err(Failed { why: format!("Nothing was moved: {}", lower(r)), kept: false });
     }
@@ -1097,7 +1273,7 @@ pub fn move_folder_with(fs: &dyn Fs, env: &Env, req: &Request, stop: &AtomicBool
         Ok(false) => {
             // Nothing at the old path was touched: this move's copy goes, and its journal.
             let why = format!("{} is no longer the folder that was planned", show(&from));
-            return Err(match drop_copy(fs, j, &rec) {
+            return Err(match drop_copy(fs, j, &rec, true, &quiet()) {
                 Ok(Back::Put(n) | Back::Finished(n)) if n.is_empty() => Failed { why: format!("{why}: nothing changed"), kept: false },
                 Ok(Back::Put(n) | Back::Finished(n)) => Failed { why: format!("{why}: nothing changed ({})", n.join("; ")), kept: false },
                 Err(e) => Failed { why: format!("{why}; its copy could not be cleared ({e}): the journal keeps it, and VibeSpace offers it again"), kept: true },
@@ -1133,7 +1309,7 @@ pub fn move_folder_with(fs: &dyn Fs, env: &Env, req: &Request, stop: &AtomicBool
         let backed_off = write(j, &rec).is_ok();
         fs.checkpoint("backing-off");
         // The original is never removed behind a copy that failed its check (R-SPACE-MV2-3).
-        let r = if backed_off { put_back(fs, j, &rec, Some(&copied.copy)) } else { finish(fs, j, &rec, Original::Keep, &quiet()).map(Back::Finished) };
+        let r = if backed_off { put_back_as(fs, j, &rec, Some(&copied.copy), true, &quiet()) } else { finish(fs, j, &rec, Original::Keep, &quiet()).map(Back::Finished) };
         return match r {
             Ok(Back::Put(n)) if n.is_empty() => Err(Failed { why: format!("{why}: nothing changed"), kept: false }),
             Ok(Back::Put(n)) => Err(Failed { why: format!("{why}: nothing changed ({})", n.join("; ")), kept: false }),
@@ -1196,9 +1372,20 @@ pub fn move_back(fs: &dyn Fs, env: &Env, rec: &Record, cancel: &AtomicBool, prog
 /// `move_back` with the Stop of its read of the copy aside (`check`, its own flag as in
 /// `move_folder_with`): a Stop puts it back, still moved (RS-1).
 pub fn move_back_with(fs: &dyn Fs, env: &Env, rec: &Record, stop: &AtomicBool, check: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Vec<String>, Failed> {
+    move_back_as(fs, env, rec, false, stop, check, progress)
+}
+
+/// `move_back_with` for a record a plan bound (the command line's `apply`): under the move's lock
+/// the journal must still say exactly `rec`, else nothing is moved back.
+pub fn move_back_bound(fs: &dyn Fs, env: &Env, rec: &Record, stop: &AtomicBool, check: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Vec<String>, Failed> {
+    move_back_as(fs, env, rec, true, stop, check, progress)
+}
+
+fn move_back_as(fs: &dyn Fs, env: &Env, rec: &Record, bound: bool, stop: &AtomicBool, check: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Vec<String>, Failed> {
     let j = journal(env)?;
     let _lock = lock(j, &rec.id).map_err(|e| Failed { why: e, kept: false })?;
     let rec = match j.read(&rec.id) {
+        Ok(Some(r)) if bound && r != *rec => return Err(Failed { why: "Nothing was moved back: its journal changed since it was planned".into(), kept: false }),
         Ok(Some(r)) => r,
         Ok(None) => return Err(Failed { why: "Nothing was moved back: it was moved back in another VibeSpace window".into(), kept: false }),
         Err(e) => return Err(Failed { why: format!("Nothing was moved back: its journal could not be read again ({e})"), kept: false }),

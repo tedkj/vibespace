@@ -58,11 +58,18 @@ impl Env {
     /// (a profile redirected to a share that does not answer would hold up the start): each
     /// is resolved by the plan, on its thread (`resolved`).
     pub fn system(local_data: &Path, config: &Path) -> Env {
+        Env::system_by(local_data, config, &crate::host::known_folder)
+    }
+
+    /// `system` with the known folders fetched by `fetch` (the command line fetches them
+    /// unverified: `host::known_folder_unverified`, so Windows never contacts a profile folder
+    /// redirected to a share to find it).
+    pub fn system_by(local_data: &Path, config: &Path, fetch: &dyn Fn(&windows_sys::core::GUID) -> Option<PathBuf>) -> Env {
         use windows_sys::Win32::UI::Shell::{
             FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86,
             FOLDERID_RoamingAppData, FOLDERID_UserProfiles,
         };
-        let known = |id| crate::host::known_folder(id);
+        let known = fetch;
         let mut roots: Vec<PathBuf> = [&FOLDERID_UserProfiles, &FOLDERID_Profile, &FOLDERID_RoamingAppData, &FOLDERID_LocalAppData, &FOLDERID_LocalAppDataLow].into_iter().filter_map(known).collect();
         if let Some(local) = known(&FOLDERID_LocalAppData)
             && let Some(appdata) = local.parent()

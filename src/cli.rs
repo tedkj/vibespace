@@ -9,7 +9,12 @@
 //! folders to the Recycle Bin as the window's Move to Recycle Bin does, plan then apply, with the
 //! window's own checks (`before`/`after`, `doomed`) and the shell's Recycle Bin behind a progress
 //! sink that refuses any item the shell would delete for good (`shell::recycle_guarded`, measured).
-//! Move-and-link stays the window's. The files it writes are `--out`'s, `--csv`'s and its plans.
+//! `plan move` / `plan move-back` / `apply` / `finish` / `forget` (LOOSEN row 2, 2026-11-30) are the
+//! window's Move to another drive, Move back, Finish / Put it back and Forget this record, done by the
+//! window's own engine and journal around folders held for the whole command (`Hold`, `Confined`);
+//! `start apply|finish`, `status`, `stop` and `runs` run them in the background (`cli_runs`). The
+//! files it writes are `--out`'s, `--csv`'s, its plans and runs, and the move journal it shares with
+//! the window.
 //!
 //! The family's shared plumbing does the rest (`cli_core`: the command table below is what the
 //! parser takes and what `help` says, the envelope, `--out` and `--csv` checked before any work,
@@ -141,7 +146,7 @@ const SCAN: Cmd = Cmd {
 
 const MOVES: Cmd = Cmd {
     name: "moves",
-    purpose: "List the folders VibeSpace moved to another drive (its move journal), and any move or move back that did not finish. Read-only: it never finishes, puts back or forgets a move (the window does that).",
+    purpose: "List the folders VibeSpace moved to another drive (its move journal), and any move or move back that did not finish. Read-only: finish completes a move that did not finish and forget drops its record, as the window's Finish and Forget this record do.",
     options: &[core::limit(1, 1000, MOVES_LIMIT as u64, "How many moves, and how many unreadable journal files, are listed at most.")],
     examples: &["moves", "moves --limit 10 --out moves.json"],
     result: "summary (counts in plain words), moves [ { id, state, phase, folder, target, files, bytes, started } ] (moves not finished first, then the newest), moves_total, unreadable [ { file, why } ] (journal files that could not be read as one: file is the file's name in the journal folder; why is too_big, not_a_journal, bad_id, bad_path, bad_permissions, name_differs, link (a symbolic link, a junction or another name of a file: never read), not_a_file (a folder, an online-only file or another kind of entry: never opened) or unreadable), unreadable_total, more (true when either list was cut at --limit). state is moved, move_unfinished or move_back_unfinished; phase is the journal's step: copying, aside, linking, removing, done, back_copying, back_aside or back_swapped. Both are what the journal says on disk now, not whether a VibeSpace window is acting on that move at this moment. folder is the moved folder's own path (a link to target once moved). started is local time with its offset. The journal folder is read only as VibeSpace's own folder on this PC: when it, or VibeSpace's data folder it is in, is a link (link), on a share (network), online only (placeholder) or otherwise not a plain folder, or holds more than 100 000 entries (too_big), nothing in it is read and the command answers with that error (refused). No journal folder at all is no move.",
@@ -154,20 +159,115 @@ pub static APP: core::App = core::App {
     title: "VibeSpace",
     exe: "VibeSpace-cli.exe",
     version: crate::VERSION,
-    purpose: "Shows what takes the room on a drive or in a folder: the biggest folders, the largest files and the file types, and the folders VibeSpace moved to another drive; and moves files and folders to the Recycle Bin, as the window does (plan, then apply). It never deletes anything for good.",
+    purpose: "Shows what takes the room on a drive or in a folder: the biggest folders, the largest files and the file types, and the folders VibeSpace moved to another drive; moves files and folders to the Recycle Bin, and moves a big folder to another drive leaving a link at its old path (and back again), as the window does (plan, then apply). What it removes is never the only copy: recycle sends to the Recycle Bin; a move removes the original only once every file of it is read and found in the copy; finish puts an unfinished move back, removing its copy, only once every file of that copy is read and found to be a copy of the original, cut short at most; the folder a move (or a move back) was making when it failed itself, or was put back, goes by the identity it recorded when it made it.",
     internal: INTERNAL,
     servers: "with no drive letter mapped to it that VibeSpace has not scanned lately",
-    commands: &[core::HELP, core::VERSION, DRIVES, SCAN, MOVES, RECYCLE],
+    commands: &[core::HELP, core::VERSION, DRIVES, SCAN, MOVES, RECYCLE, PLAN, APPLY, FINISH, FORGET, START, STATUS, STOP, RUNS, DETACHED],
     // A scan stopped at --max; the guard's words for a move journal folder not read (`read_moves`:
     // `link` and `too_big` are core's, the others the walk's, `cli_guard::WALK_STATES`); every
     // other word VibeSpace says is core's (the guard's refusals); `moves` with VibeSpace's own
     // folder not on this PC (PROFILE_OFF_PC).
     // recycle's own words: an elevated shell, a plan applied already or too old or not
     // VibeSpace's, and the held-folder writer's and reader's words for its plans folder.
-    states: &["time_limit", "link", "too_big", "network", "odd_name", "placeholder", "too_deep", PROFILE_OFF_PC, "elevated", "applied", "expired", "not_a_plan", "not_a_file", "busy", "not_found", "device", "link_elsewhere", "not_a_folder", "unreadable"],
+    // The moves' words (plan, apply, finish, forget: the engine's refusals and failures as words,
+    // `MOVE_REFUSALS`, `MOVE_FAILED`), and the run module's (start, status, stop, runs).
+    states: &[
+        "time_limit",
+        "link",
+        "too_big",
+        "network",
+        "odd_name",
+        "placeholder",
+        "too_deep",
+        PROFILE_OFF_PC,
+        "elevated",
+        "applied",
+        "expired",
+        "not_a_plan",
+        "not_a_file",
+        "busy",
+        "not_found",
+        "device",
+        "link_elsewhere",
+        "not_a_folder",
+        "unreadable",
+        // moves
+        "special_folder",
+        "online_only",
+        "drive",
+        "journal_place",
+        "system_folder",
+        "own_folder",
+        "onedrive",
+        "not_fixed",
+        "no_links_on_drive",
+        "needs_admin",
+        "in_use",
+        "may_not_link",
+        "inside_itself",
+        "same_drive",
+        "unknown_drive",
+        "removable",
+        "exists",
+        "links_inside",
+        "special_inside",
+        "online_inside",
+        "too_big_for_fat",
+        "no_room",
+        "another_move",
+        "in_use_unknown",
+        "link_changed",
+        "copy_changed",
+        "in_the_way",
+        "not_movable",
+        "stopped",
+        "changed",
+        "changed_while_moving",
+        "verify_failed",
+        "copy_failed",
+        "link_failed",
+        "journal",
+        "unfinished",
+        "not_done",
+        "stuck",
+        "moved",
+        "dev_home",
+        // the run module's (start, status, stop, runs)
+        "interrupted",
+        "cap",
+        "record_broken",
+        "bad_settle",
+        "live_run",
+        "lock_broken",
+        "slot_broken",
+        "not_begun",
+        "ended_at_start",
+        "not_prepared",
+        "not_ours",
+        "not_ended",
+        "bad_config",
+        "place_refused",
+        "place_moved",
+        "place_unpinned",
+        "other_build",
+        "bad_name",
+        "pending",
+        "bad_body",
+        "relative_place",
+        "not_run_file",
+        "running",
+        "gone",
+        "not_finished",
+    ],
+    // A run file named by its path is read as an input file (status).
+    reads_files: true,
+    run_id: Some(crate::cli_runs::is_id),
+    on_panic: Some(panic_marks_run),
+    on_refused: Some(copy_refused),
     notes: &[
-        "VibeSpace's command line changes nothing on disk but the --out and --csv files and what recycle moves to the Recycle Bin (and its own plans in VibeSpace's folder). Move to another drive and Move back are in the window only. It reads VibeSpace's move journal (moves) and its \"Scanned lately\" list (to know which servers you scan), never changing either.",
-        "It never opens a window, dialog or tray icon, never asks for administrator rights and never changes the window's settings. Network traffic only as the command needs it: drives asks every drive, mapped network drives included, for its label and size, and scan reads the path you give, a network path too (on a server with a drive letter mapped to it, or one in \"Scanned lately\"). No update or release-list check. VibeSpace's own folders are named without Windows checking them, and a profile kept on a server is never opened: moves then answers profile_off_pc, and an output into those folders is refused (own_folder) by its text alone.",
+        "VibeSpace's command line changes nothing on disk but the --out and --csv files, what recycle moves to the Recycle Bin, what apply and finish move (a folder copied to another drive with a link left at its old path, or moved back), and its own files in VibeSpace's folder (plans, runs, and the move journal it shares with the window). It reads VibeSpace's \"Scanned lately\" list (to know which servers you scan), never changing it.",
+        "It never opens a window, dialog or tray icon, never asks for administrator rights and never changes the window's settings; plan, apply, finish, forget and recycle run from an ordinary shell only (elevated otherwise). It never starts a program but its own background copy (start). Network traffic only as the command needs it: drives asks every drive, mapped network drives included, for its label and size, and scan reads the path you give, a network path too (on a server with a drive letter mapped to it, or one in \"Scanned lately\"); a move never reaches beyond this PC's own drives. No update or release-list check. VibeSpace's own folders are named without Windows checking them, and a profile kept on a server is never opened: moves and the move commands then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone.",
+        "Moves: plan move (or plan move-back) shows what the window's plan dialog shows and saves a plan; apply carries it out once, with the window's own engine and journal; start apply runs it in the background (status, stop, runs). A move that did not finish (a kill, a power cut) is listed by moves and completed by finish, or by the window's Finish; forget drops the record of one, as the window's Forget this record. The window and the command line act on each other's moves; one move is worked on by one of them at a time (busy). A link at VibeSpace's own runs folder refuses background runs.",
         "A scan's names and paths are the answer, so they leave with the output.",
         "Sizes are bytes, durations milliseconds (keys ending in _ms), shares percentages 0 to 100 with at most two decimals. Unknown is null, never a made-up 0. Only summary uses words for numbers.",
         "Paths and names are exactly as on disk. One that is not valid Unicode comes lossy (U+FFFD in place of what JSON cannot hold) with \"lossy\": true beside it (root_lossy for root).",
@@ -229,13 +329,37 @@ pub struct Services {
     pub recycle: RecycleFn,
     /// OneDrive's folders, compared by text only (`relocate::onedrive_folders`).
     pub onedrive: Box<dyn Fn() -> Vec<PathBuf>>,
+    /// The disk a move goes through (`relocate::fs::Real`; the engine's fake drives in the tests
+    /// and, in a dev-hooks build, `relocate_disk`).
+    pub relocate_fs: Arc<dyn crate::relocate::fs::Fs>,
+    /// What a move refuses to touch and where its journal is (`relocate::Env::system_by`, the known
+    /// folders fetched unverified), made when a move command needs it.
+    pub relocate_env: Box<dyn Fn() -> crate::relocate::Env>,
+    /// `start`: a detached copy of this exe (`cli_runs::spawn_detached`; a stand-in in tests).
+    pub spawn: SpawnFn,
+    /// Whether a process (pid, start) still runs (`cli_runs::process_alive`).
+    pub alive: Box<dyn Fn(u32, Option<i64>) -> bool>,
+    /// A dev-hooks build started without VIBESPACE_DEV_HOME: the move and run commands refuse
+    /// (`dev_home`), so a test build never works in the real profile's folders.
+    pub dev_home_missing: bool,
 }
+
+/// A detached copy of this exe started with these arguments in this folder.
+pub type SpawnFn = Box<dyn Fn(&[OsString], &Path) -> Result<crate::cli_runs::Process, String>>;
 
 impl Services {
     pub fn real() -> Services {
         let p = folders();
         let (prefs, local) = (p.config.join("prefs.json"), p.local_data.clone());
+        let (env_local, env_config) = (p.local_data.clone(), p.config.clone());
+        let home = dev_home();
+        let relocate_fs = relocate_disk(home.as_deref());
         Services {
+            relocate_fs,
+            relocate_env: Box::new(move || crate::relocate::Env::system_by(&env_local, &env_config, &crate::host::known_folder_unverified)),
+            spawn: Box::new(crate::cli_runs::spawn_detached),
+            alive: Box::new(crate::cli_runs::process_alive),
+            dev_home_missing: cfg!(feature = "dev-hooks") && home.is_none(),
             drives: Box::new(crate::drives::list),
             drive_info: Arc::new(crate::drives::info),
             drive_wait: DRIVE_WAIT,
@@ -277,11 +401,19 @@ pub fn folders() -> crate::host::Paths {
     #[allow(unused_mut)]
     let mut p = crate::host::paths_unverified();
     // Live checks only: a dev home stands in for the profile's folders. Never in a shipped build.
-    #[cfg(feature = "dev-hooks")]
-    if let Some(home) = std::env::var_os("VIBESPACE_DEV_HOME").map(PathBuf::from) {
+    if let Some(home) = dev_home() {
         p = crate::host::Paths { config: home.join("config"), local_data: home.join("local") };
     }
     p
+}
+
+/// A dev-hooks build's dev home (VIBESPACE_DEV_HOME); always None in a shipped build.
+fn dev_home() -> Option<PathBuf> {
+    #[cfg(feature = "dev-hooks")]
+    if let Some(home) = std::env::var_os("VIBESPACE_DEV_HOME").filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    None
 }
 
 /// prefs.json read only for its `recent` list.
@@ -359,6 +491,7 @@ pub enum Command {
     Scan(ScanArgs),
     Moves(MovesArgs),
     Recycle(RecycleArgs),
+    Move(MoveLine),
 }
 
 #[derive(Debug, PartialEq)]
@@ -411,6 +544,7 @@ fn line(p: &core::Parsed) -> Result<Line, Usage> {
         "version" => Command::Version,
         "drives" => Command::Drives,
         "moves" => Command::Moves(MovesArgs { limit: number("--limit") }),
+        "plan" | "apply" | "finish" | "forget" | "status" | "stop" | "runs" => Command::Move(move_line(p)?),
         "recycle" => {
             use std::os::windows::ffi::OsStrExt;
             let step = match p.args.first().and_then(|s| s.to_str()) {
@@ -473,6 +607,10 @@ fn line(p: &core::Parsed) -> Result<Line, Usage> {
             })
         }
     };
+    // The background copy's line has no --out or --overwrite (its run file is its answer).
+    if p.started_by() == Some(CHILD) {
+        return Ok(Line { command, out: None, overwrite: false });
+    }
     Ok(Line { command, out: p.text("--out").map(PathBuf::from), overwrite: p.flag("--overwrite") })
 }
 
@@ -492,6 +630,7 @@ enum Res {
     RecyclePlan(Box<RecyclePlanResult>),
     RecycleApply(RecycleApplyResult),
     RecycleHistory(RecycleHistoryResult),
+    J(core::J),
 }
 
 /// Unix seconds as RFC 3339 local time with its offset (`2026-11-23T14:00:00+01:00`); None for 0
@@ -506,6 +645,12 @@ pub fn rfc3339(unix: u32) -> Option<String> {
 /// built by `services`, so a panic while building them still answers, then the document printed
 /// once) and its exit code back, for `main`.
 pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
+    // The hooks write into the runs folder (a background copy's refusal, its panic): only one on
+    // this PC is handed to them.
+    let local = folders().local_data;
+    if guard::on_this_pc(&local) {
+        let _ = LOCAL_DATA.set(local);
+    }
     let code = core::run(&APP, services, |s| execute(args, s));
     // Live checks only: stay a moment, so a late panic asked for (VIBESPACE_DEV_PANIC=late) comes
     // while the process lives. Never in a shipped build.
@@ -573,6 +718,7 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         },
         Command::Scan(a) => scan(&a, s, call),
         Command::Recycle(a) => recycle(&a, s, journal_off_pc),
+        Command::Move(m) => moving(m, call, s, journal_off_pc),
         // `cli_core` answers these itself.
         Command::Help | Command::Version => Outcome { result: None, error: None },
     })
@@ -2159,4 +2305,2170 @@ fn recycle(a: &RecycleArgs, s: &Services, journal_off_pc: bool) -> Outcome<Res> 
         Step::Apply => recycle_apply(a, s, &plans),
         Step::History => recycle_history(a, &plans),
     }
+}
+
+// ---------- Move to another drive, Move back, Finish, Forget (LOOSEN row 2, 2026-11-30) ----------
+//
+// The window's own engine does every step (`relocate::plan`, `plan_back`, `run::move_planned`,
+// `run::move_back_bound`, `run::recover_with`, `run::forget`), through the window's own journal and
+// its per-move lock, so the window and the command line finish, put back and move back each other's
+// moves. The engine works by path. Around it the command line holds, for the whole command, the
+// folder the moved folder sits in and the folder its copy goes into (each opened as itself, by
+// handle from its walked parent, shared for reading and writing but never deleting: neither they
+// nor any folder above them can be renamed, removed or swapped while it works), lets the engine
+// change nothing outside those two folders (`Confined`), proves at each step that each held folder
+// is still at its place, and makes the one link a move leaves itself, by handle inside the held
+// folder, new (never an existing name), leading where the plan said.
+
+/// The run module's word for VibeSpace's background copy.
+pub const CHILD: &str = "_detached";
+/// A move plan can be applied this long after it was made; plans and marks are kept 30 days.
+pub const MOVE_PLAN_HOURS: u128 = 24;
+/// The most of a move plan file read (two paths, identities and numbers: a few KB).
+const MOVE_PLAN_CAP: u64 = 64 * 1024;
+/// A plan, apply or finish in the foreground runs at most this long; under start up to a day.
+pub const MOVE_FOREGROUND_MAX: Duration = Duration::from_secs(600);
+pub const MOVE_BACKGROUND_MAX: Duration = Duration::from_secs(24 * 3600);
+/// A run file's read cap (the envelope, numbers and one file name: far below), how often a running
+/// move rewrites it, and how often it looks for a stop request.
+const RUN_FILE_CAP: u64 = 1 << 20;
+const RUN_SAVE_MS: u64 = 1000;
+const STOP_LOOK_MS: u64 = 100;
+
+/// Why a move could not be planned or carried out, as words (the engine's sentences go beside, in
+/// `detail`). The first match of each sentence's text, lower-cased, in this order, decides.
+const REFUSAL_WORDS: &[(&str, &str)] = &[
+    ("character windows allows but text cannot", "odd_name"),
+    ("is a file, not a folder", "not_a_folder"),
+    ("already a link to somewhere else", "link"),
+    ("special folder windows treats on its own", "special_folder"),
+    ("is an online-only (cloud) folder", "online_only"),
+    ("a drive's root", "drive"),
+    ("its journal names", "journal_place"),
+    ("a folder windows keeps for itself", "system_folder"),
+    ("vibespace itself or its own data", "own_folder"),
+    ("a onedrive folder", "onedrive"),
+    ("a system folder", "system_folder"),
+    ("account's profile", "system_folder"),
+    ("not on a fixed local drive", "not_fixed"),
+    ("cannot hold a link", "no_links_on_drive"),
+    ("needs administrator rights", "needs_admin"),
+    ("a program is working inside this folder", "in_use"),
+    ("cannot be renamed now", "in_use"),
+    ("may not leave a link in", "may_not_link"),
+    ("may not make a folder in", "may_not_link"),
+    ("inside the folder itself", "inside_itself"),
+    ("on the same drive", "same_drive"),
+    ("cannot tell whether the destination is another drive", "unknown_drive"),
+    ("is a network drive", "network"),
+    ("is a removable drive", "removable"),
+    ("not a drive a link should lead to", "not_fixed"),
+    ("the destination is not a folder", "not_a_folder"),
+    ("is already in", "exists"),
+    ("holds links (junctions or symbolic links)", "links_inside"),
+    ("holds special files", "special_inside"),
+    ("online-only (cloud) files", "online_inside"),
+    ("no file of 4 gb or more", "too_big_for_fat"),
+    ("not enough room on", "no_room"),
+    ("another move of this folder", "another_move"),
+    ("a folder another move made", "another_move"),
+    ("are in use by", "in_use"),
+    ("could not ask which programs", "in_use_unknown"),
+    ("no longer leads to", "link_changed"),
+    ("is not the copy vibespace made", "copy_changed"),
+    ("is in the way", "in_the_way"),
+    ("cancelled", "time_limit"),
+    ("could not be read", "unreadable"),
+    ("could not be asked", "unreadable"),
+    ("cannot tell whether", "unreadable"),
+];
+/// Every word `refusal_word` gives (help's `state_values` of plan).
+pub const MOVE_REFUSALS: &[&str] = &[
+    "odd_name",
+    "not_a_folder",
+    "link",
+    "special_folder",
+    "online_only",
+    "drive",
+    "journal_place",
+    "system_folder",
+    "own_folder",
+    "onedrive",
+    "not_fixed",
+    "no_links_on_drive",
+    "needs_admin",
+    "in_use",
+    "may_not_link",
+    "inside_itself",
+    "same_drive",
+    "unknown_drive",
+    "network",
+    "removable",
+    "exists",
+    "links_inside",
+    "special_inside",
+    "online_inside",
+    "too_big_for_fat",
+    "no_room",
+    "another_move",
+    "in_use_unknown",
+    "link_changed",
+    "copy_changed",
+    "in_the_way",
+    "time_limit",
+    "unreadable",
+    "not_movable",
+];
+/// What a plan warns of, as words (the engine's sentence beside).
+const WARNING_WORDS: &[(&str, &str)] = &[("by its letter", "letter_link"), ("sparse", "sparse"), ("cannot keep them encrypted", "encrypted_not_kept"), ("encrypted", "encrypted"), ("keeps no permissions", "no_permissions"), ("is a usb disk", "usb_disk")];
+pub const MOVE_WARNINGS: &[&str] = &["letter_link", "sparse", "encrypted_not_kept", "encrypted", "no_permissions", "usb_disk", "other"];
+/// Why a move or a move back that began did not happen, as words.
+const FAILED_WORDS: &[(&str, &str)] = &[
+    ("being handled in another vibespace window", "busy"),
+    ("stopped while", "stopped"),
+    ("cancelled", "stopped"),
+    ("is no longer the folder that was planned", "changed"),
+    ("is no longer the copy vibespace made", "changed"),
+    ("journal changed since it was planned", "changed"),
+    ("while it was copied", "changed_while_moving"),
+    ("taken aside", "in_use"),
+    ("in use by", "in_use"),
+    ("does not read back the same", "verify_failed"),
+    ("could not be read back", "verify_failed"),
+    ("could not be copied", "copy_failed"),
+    ("the link could not be made", "link_failed"),
+    ("through the link", "link_failed"),
+    ("does not lead to the copy", "link_failed"),
+    ("journal could not be written", "journal"),
+    ("has not finished: it is offered", "unfinished"),
+];
+/// Every word an apply or finish that did not happen can give (beside `MOVE_REFUSALS`).
+pub const MOVE_FAILED: &[&str] = &["busy", "stopped", "changed", "changed_while_moving", "in_use", "verify_failed", "copy_failed", "link_failed", "journal", "unfinished", "not_done", "stuck", "moved", "dev_home"];
+/// What an apply, finish or forget came to.
+pub const MOVE_OUTCOMES: &[&str] = &["moved", "moved_back", "not_moved", "not_moved_back", "unfinished", "finished", "put_back", "nothing_to_do", "stuck", "forgotten"];
+/// The places a move that cannot go on left something (`run::sides`), and what is found there.
+pub const SIDE_PLACES: &[&str] = &["folder", "original", "copy", "copied_back", "copy_aside"];
+const SIDE_WORDS: &[(&str, &str)] = &[
+    ("the link to the copy", "link_to_copy"),
+    ("a link vibespace did not make", "other_link"),
+    ("a file, not the folder", "file"),
+    ("another folder, not the one", "other_folder"),
+    ("not the folder vibespace copied back", "not_copied_back"),
+    ("the folder vibespace copied back", "copied_back"),
+    ("the folder that was being moved", "original"),
+    ("not the copy vibespace made", "not_copy"),
+    ("the copy vibespace made", "copy"),
+    ("not the original", "not_original"),
+    ("what is left of the original", "part_of_original"),
+    ("the original, taken aside", "original_aside"),
+    ("nothing there", "nothing"),
+    ("could not be read", "unreadable"),
+];
+pub const SIDE_STATES: &[&str] = &["link_to_copy", "other_link", "file", "other_folder", "not_copied_back", "copied_back", "original", "not_copy", "copy", "not_original", "part_of_original", "original_aside", "nothing", "unreadable", "other"];
+
+fn word_of(table: &[(&str, &'static str)], text: &str, otherwise: &'static str) -> &'static str {
+    let l = text.to_lowercase();
+    table.iter().find(|(needle, _)| l.contains(needle)).map_or(otherwise, |(_, w)| w)
+}
+
+/// An engine refusal (`Plan::refusals`) as its word.
+pub fn refusal_word(why: &str) -> &'static str {
+    word_of(REFUSAL_WORDS, why, "not_movable")
+}
+
+/// A plan warning as its word.
+pub fn warning_word(why: &str) -> &'static str {
+    word_of(WARNING_WORDS, why, "other")
+}
+
+/// A move or move back that began and did not happen (`run::Failed::why`) as its word: "Nothing was
+/// moved: <the plan's refusal>" by that refusal, anything else by `FAILED_WORDS`.
+pub fn failed_word(why: &str) -> &'static str {
+    let l = why.to_lowercase();
+    if let Some(rest) = l.strip_prefix("nothing was moved: ").or_else(|| l.strip_prefix("nothing was moved back: ")) {
+        let w = word_of(FAILED_WORDS, rest, "");
+        if !w.is_empty() {
+            return w;
+        }
+        return refusal_word(rest);
+    }
+    word_of(FAILED_WORDS, why, "not_done")
+}
+
+const MOVE_ID: Arg = Arg { name: "move id", ty: Type::Text("move id"), required: true, many: false, meaning: "The move's id, as moves lists it (6 hex digits)." };
+
+const PLAN: Cmd = Cmd {
+    name: "plan",
+    purpose: "Plan the window's Move to another drive (plan move <folder> --to <folder>) or Move back (plan move-back <move id>): what goes where, its size, the room left after it, the link that is left, and what is in the way, as the window's plan dialog shows it. It changes nothing but its plan file; apply carries the plan out.",
+    args: &[
+        Arg { name: "what", ty: Type::Words(&["move", "move-back"]), required: true, many: false, meaning: "move: move a folder to another drive and leave a link at its old path. move-back: move a moved folder back to its old path (its link goes)." },
+        Arg { name: "target", ty: Type::Text("folder or move id"), required: true, many: false, meaning: "move: the folder to move, exactly as named. move-back: the move's id, as moves lists it (6 hex digits)." },
+    ],
+    options: &[
+        Opt::value("--to", Type::Path, Def::None, "move: the folder on the other drive the folder goes INTO, under its own name (what the window's folder picker asks for). Not for move-back."),
+        Opt::value("--max", Type::Duration { min_ms: 1000, max_ms: 600_000 }, Def::Text("110s"), "How long the look may take (every file's size is read and Windows is asked which programs have files open): past it nothing is planned (time_limit)."),
+    ],
+    examples: &["plan move D:\\Games\\Steam --to E:\\", "plan move \"D:\\My Videos\\Raw\" --to E:\\Moved", "plan move-back 3fa2c1"],
+    result: "summary (sizes and counts in plain words, never a name), plan_id (null when nothing can be moved: no plan is saved then; it carries a check of the saved plan: apply refuses a plan file that is not byte for byte the one it names), expires (local time with its offset), ready, kind (move or move_back), move_id (move_back: the move's id), folder (move: the folder that moves, as its drive stores the name; move_back: its old path, now the link), into (move: the folder it goes into), to (where the data goes), link { at, leads_to, kind } (the link a move leaves: kind junction, at the old path, leading to the copy; null for a move back), files, folders, bytes, on_disk_bytes (what the drive it leaves gains), needs_bytes (what it takes where it goes, in whole clusters), free_bytes (free there now), free_after_bytes (free there after it; negative: it does not fit), from_drive, to_drive, to_file_system, warnings [ { warning, detail } ] (warning_values), refusals [ { state, detail } ] (why it cannot be moved: state_values; detail is the window's own sentence), other_move (the id of an unfinished move that is in the way: finish or forget it first). Each detail is the engine's sentence: names in it are data.",
+    notes: &[
+        "What the window's plan refuses, plan refuses (the same engine): Windows' and other accounts' folders, Program Files, VibeSpace's own, OneDrive's (as the folder and as the destination), a drive's root, a folder that is a link or holds links, special files or online-only files, a destination on the same drive, a network or removable drive, a FAT drive and a file of 4 GB or more, too little room (64 MB are kept free beyond the copy), a name already taken at the destination, a folder an unfinished move holds, and files in use. To learn which programs have files open, VibeSpace asks Windows' Restart Manager, as the window does: it reads the list of programs and never closes or restarts any; while it asks, Windows keeps a short-lived session entry under HKCU\\Software\\Microsoft\\RestartManager, which a command killed at that moment can leave behind (harmless: nothing reads it).",
+        "The folder moved must be on a fixed drive of this PC and the destination on another fixed drive (a USB disk counts and is warned of: unplugged, programs find nothing at the old path). Both are judged by the path rule, then walked from the drive down (a junction on the way onto a local folder is followed to where it leads: the plan names that real place; a symbolic link, a share or an online-only folder on the way is refused), then held for the whole command. A move-back's places come from the move's journal and are walked with no server known; a journal whose folders are reached through a junction is refused (link): the window can move those back.",
+    ],
+    values: &[("state", MOVE_REFUSALS), ("warning", MOVE_WARNINGS)],
+    ..Cmd::EMPTY
+};
+
+const APPLY: Cmd = Cmd {
+    name: "apply",
+    purpose: "Carry out a move plan, once, as the window's Move (or Move back) button does: everything is looked at again and must be what the plan saw, then every file is copied, read back and checked, and only then is the original replaced by the link (a move back: the link by the folder) and removed. A big move runs for a long time: start apply runs it in the background.",
+    args: &[Arg { name: "plan id", ty: Type::Text("plan id"), required: true, many: false, meaning: "The id plan printed. Plans are read from VibeSpace's own folder only, while they are at most 24 hours old." }],
+    options: &[Opt::value(
+        "--max",
+        Type::Duration { min_ms: 1000, max_ms: 86_400_000 },
+        Def::Text("110s"),
+        "While files are still being copied, the move is cancelled at this time and nothing changes (time_limit), as the window's Cancel; while the copy is being checked against the original, that check is stopped, as the window's Stop. Past those the move cannot be stopped and finishes. At most 10m in the foreground, 24h under start.",
+    )],
+    examples: &["apply 001764000000000-01234-0123456789abcdef01234567", "apply 001764000000000-01234-0123456789abcdef01234567 --max 5m"],
+    result: "summary, plan_id, kind (move or move_back), move_id (the move's id in the journal: for moves, finish and plan move-back; null when no journal was made), outcome (outcome_values: moved, moved_back, not_moved, not_moved_back, or unfinished: it began and did not finish, its journal keeps it), folder, to, files, bytes, notes [ text ] (what the window says beside it: things left over or not carried; data). error when it was not done: refused (the plan's words in state, as plan gives them; applied, expired, not_a_plan), changed (the folder, the destination or the move's journal is not what the plan saw: nothing was done), stopped (time_limit or stopped: nothing was moved; a check that was stopped keeps both, see finish), busy (the window or another command works on that move), partial with state unfinished (finish <move id> or the window's Finish completes it), or with another word from state_values; detail holds the engine's own words.",
+    notes: &[
+        "A plan is applied once (marked before anything changes). The window's engine does every step, with the window's journal and per-move lock, so a move made here can be finished, put back or moved back in the window and the other way round: the journal is on disk before each step that changes something, every file is read back and hashed before the original goes, the link is made and proven before the original is removed, and a failure puts everything back. What a stop or a kill leaves is what the window's own interrupted-move handling expects: finish (or the window's Finish) completes it; moves lists it.",
+        "While apply runs, the folder the moved folder sits in and the folder its copy goes into (and every folder above each) cannot be renamed, moved or removed: the command holds them open, so none can be swapped for another place under it; folders inside them work as usual. The engine is let change nothing outside those two folders, each held folder is proved at its place at every step, and the link it leaves is made by the command itself inside the held folder, as a new entry (never over anything there), leading to the copy the plan names. The moved folder itself is held the same way while its files are copied (it cannot be renamed or swapped for a link then), and is proved again on the handle that renames it aside. Every removal (the original once the copy holds it, an unfinished copy, a link) goes by handle, folder by folder: each entry opened as itself through its held folder and proved the one listed, a link deleted as the link, never followed; an entry whose name ends in a dot or a space is removed by path, as the window does. Inside the moved folder the copy and the checks read by path, as the window does: a folder inside swapped for a link while files are copied is read through (its files land in the copy) and is then found by the compare before the original goes, which puts everything back; the original is removed only after every file of it is read and found in the copy. VibeSpace runs only with this account's own rights, never from an elevated shell.",
+    ],
+    values: &[("outcome", MOVE_OUTCOMES), ("state", MOVE_FAILED)],
+    startable: true,
+    ends: true,
+    default_notes: &[("--max", "110s; under start: 24h")],
+    ..Cmd::EMPTY
+};
+
+const FINISH: Cmd = Cmd {
+    name: "finish",
+    purpose: "Complete a move or move back that did not finish (a kill, a power cut, a stop), with the one safe action the window offers for it: Finish (the copy was made and checked: the link is made again if it is missing, the copy is checked to hold the original, and only then is the original removed; a move back's last steps are done again) or Put it back (the original goes back in its place and the unfinished copy goes; a move back stays moved). moves lists the moves that did not finish.",
+    args: &[MOVE_ID],
+    options: &[Opt::value(
+        "--max",
+        Type::Duration { min_ms: 1000, max_ms: 86_400_000 },
+        Def::Text("110s"),
+        "The reading before anything is removed (Finish: the copy against what is left of the original; Put it back: the copy against the original, every file and stream) is stopped at this time, as the window's Stop: nothing is removed, both are kept, and so is the journal (stopped); finish carries on later. At most 10m in the foreground, 24h under start.",
+    )],
+    examples: &["finish 3fa2c1", "finish 3fa2c1 --max 5m"],
+    result: "summary, move_id, action (finish or put_back: what the journal's step calls for, as the window's button), outcome (finished, put_back, nothing_to_do, or stuck), folder, to, sides [ { place, path, state } ] (when it could not go on: where each side is now, looked at; place_values, state_values), notes [ text ]. error when it was not done: refused stuck (detail says why in the engine's words; forget drops the record, as the window's Forget this record), refused journal_place (the journal names a place VibeSpace never moves: nothing done), stopped (both kept, the journal too), busy (the window or another command works on that move), refused moved (that move finished: nothing to do).",
+    notes: &[
+        "finish acts on the journal as it is on disk when it starts, under the move's lock, and looks at everything it will touch before it touches anything, as the window's Finish and Put it back do. It holds the folders the original and the copy are in, as apply does, and removes by handle as apply does.",
+        "What finish trusts of a journal (a file any program of this account could write): only what it can check. The places it names must not be folders VibeSpace never moves; the original and the copy must have the identities it records; Put it back removes the copy only when every file of it, and every named stream of each, is a copy of its namesake in the original cut short at most (equal; shorter and reading the same as its start; or of its length, reading the same up to a point and zeros from there to its end, the shape a copy cut inside a file leaves), so removing it loses no byte, and only while it is still the folder of the identity the journal records, judged on the handle that removes it. A copy that reads otherwise is kept with the journal and the answer is stuck, with where each side is (the original is in its place: if nothing in the copy is needed, remove the copy and finish again); one that could not be read (a program holds a file of it without sharing) is kept the same way: close that program and finish again. The files are not held between that reading and the removal: a program of this account that changes one in that instant could as well delete the folder itself. Finish removes the original only after every file of it is read and found in the copy. A move back that is put back removes the folder it was copying back by its identity: that folder is named after the move, beside the link, and the copy stays the data.",
+    ],
+    values: &[("outcome", MOVE_OUTCOMES), ("place", SIDE_PLACES), ("state", SIDE_STATES)],
+    startable: true,
+    ends: true,
+    default_notes: &[("--max", "110s; under start: 24h")],
+    ..Cmd::EMPTY
+};
+
+const FORGET: Cmd = Cmd {
+    name: "forget",
+    purpose: "Forget VibeSpace's record of a move that did not finish, as the window's Forget this record: only its journal file goes and nothing on the disk is touched; what is left where (the original, the copy, a link) stays as it is, yours to keep or remove by hand, and VibeSpace can no longer finish it, put it back or move it back.",
+    args: &[MOVE_ID],
+    examples: &["forget 3fa2c1"],
+    result: "summary, move_id, outcome (forgotten or nothing_to_do), folder, to, copy_holds_more (true: the copy holds files the original does not, or that could not be told, so once the record goes nothing in VibeSpace points to the only place of them; false: the original holds all of it; null: no copy of VibeSpace's, or its folders are not on this PC), sides [ { place, path, state } ] (each place as it is, left as it is; empty when its folders are not on this PC).",
+    notes: &["A finished move's record is never forgotten (refused, moved): it is what Move back works from, and the window never offers that. The window offers Forget once Finish or Put it back could not go on; forget does it when asked."],
+    values: &[("outcome", MOVE_OUTCOMES), ("place", SIDE_PLACES), ("state", SIDE_STATES)],
+    ..Cmd::EMPTY
+};
+
+const START: Cmd = Cmd {
+    purpose: "Start apply or finish in the background and answer at once with the run's id: for a move too big to finish within a caller's timeout. status, stop and runs follow it.",
+    result: "summary, run { id, file, pid, pid_started, command, plan, move_id }. The run file (in VibeSpace's runs folder, or at start's --out; status reads it) says state waiting, running (progress { stage (copying, checking, finishing), copied_bytes, checked_bytes, total_bytes, check { files_done, files, bytes_done, bytes } while the copy is checked against the original; numbers only, never a file's name }), then done, stopped, failed or interrupted, with outcome and move_id at the end. While a run is going its file is replaced whole now and then: a reader that finds it missing for an instant should try once more. The plan or move is checked before anything is started, and again by the background copy. A link at VibeSpace's own runs folder refuses background runs (error.state link).",
+    ..core::START
+};
+
+const STATUS: Cmd = Cmd {
+    purpose: "The state of a background apply or finish, rebuilt from its run file.",
+    result: "summary, state, stale (true: a going run whose process is gone), quiet_ms, settled (true: this status found the run's process gone and marked its run file interrupted), run { id, file, pid, pid_started, command, plan, move_id }, progress { stage, copied_bytes, checked_bytes, total_bytes, check }, outcome (null until it ends), error { code, message, state } when it did not do everything. Everything is rebuilt from the file's checked fields; a run file holds numbers and ids, never a file's name. A run that was interrupted (its process killed, the PC off) leaves its move as the window's journal says: moves shows it, finish completes it.",
+    values: &[("state", &["waiting", "running", "done", "stopped", "failed", "interrupted"])],
+    ..core::STATUS
+};
+
+const STOP: Cmd = Cmd {
+    purpose: "Ask a background apply or finish to stop at the next point the window lets a person stop: while files are copied, the move is cancelled and nothing changes (the window's Cancel); while the copy is checked against the original, the check stops and both are kept (the window's Stop). Past those it finishes. No process is ended.",
+    result: "id, state (the state the run ended in; for a run that had ended already, that state), move_id. A run that does not answer within 10 seconds (it is past the last point it can stop, or a read hangs on a failing disk) is left running: busy, state not_finished; it stops at the next point it can, or finishes.",
+    ..core::STOP
+};
+
+const RUNS: Cmd = Cmd {
+    purpose: "List the background applies and finishes, newest first.",
+    result: "summary, runs [ { id, file, state, stale, quiet_ms, command, plan, move_id, progress, outcome, summary } ], runs_total, skipped (run files that could not be read), more. A run whose process is gone is marked interrupted as it is listed. Run files go 30 days after they were made.",
+    ..core::RUNS
+};
+
+/// The background copy of `start apply|finish`: `_detached <id> <file> <command> ...`.
+const DETACHED: Cmd = Cmd {
+    name: CHILD,
+    hidden: true,
+    starts: true,
+    args: &[
+        Arg { name: "id", ty: Type::RunId, required: true, many: false, meaning: "" },
+        Arg { name: "file", ty: Type::Path, required: true, many: false, meaning: "" },
+        Arg { name: "command", ty: Type::Text("command name"), required: true, many: false, meaning: "" },
+    ],
+    ..Cmd::EMPTY
+};
+
+/// A move command's line, checked.
+#[derive(Debug, PartialEq)]
+pub enum MoveLine {
+    PlanMove { folder: OsString, to: OsString, max: Duration },
+    PlanBack { id: String, max: Duration },
+    Apply { plan: String, max: Duration },
+    Finish { id: String, max: Duration },
+    Forget { id: String },
+    Status(OsString),
+    Stop(String),
+    Runs(usize),
+}
+
+/// A move's id as the journal makes it: 6 hex digits.
+pub fn is_move_id(s: &str) -> bool {
+    s.len() == 6 && s.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// `--max` as the line has it: given, else 24h under start (and in its background copy), else 110s;
+/// over 10m in the foreground is a usage error.
+fn move_max(p: &core::Parsed) -> Result<Duration, Usage> {
+    let started = p.started_by().is_some();
+    let max = match p.duration("--max") {
+        Some(m) if p.given("--max") => m,
+        _ if started => MOVE_BACKGROUND_MAX,
+        _ => MAX_DEFAULT,
+    };
+    if !started && max > MOVE_FOREGROUND_MAX && p.name() != "plan" {
+        let shown = format!("{}s", max.as_secs());
+        return Err(core::usage(&APP, Some(p.name()), "--max goes up to 10m in the foreground; start runs it in the background for up to 24h.", Some(std::ffi::OsStr::new(&shown))));
+    }
+    Ok(max)
+}
+
+/// The move commands' lines (`line`'s part for them).
+fn move_line(p: &core::Parsed) -> Result<MoveLine, Usage> {
+    let cmd = Some(p.name());
+    let id_of = |a: Option<&OsString>| -> Result<String, Usage> {
+        match a.and_then(|s| s.to_str()) {
+            Some(s) if is_move_id(s) => Ok(s.to_ascii_lowercase()),
+            _ => Err(core::usage(&APP, cmd, "That is not a move id (6 hex digits, as moves lists it).", a.map(OsString::as_os_str))),
+        }
+    };
+    Ok(match p.name() {
+        "plan" => {
+            let max = move_max(p)?;
+            if p.args.first().and_then(|a| a.to_str()) == Some("move-back") {
+                if p.given("--to") {
+                    return Err(core::usage(&APP, cmd, "plan move-back takes no --to: the move's journal says where the folder goes back to.", None));
+                }
+                MoveLine::PlanBack { id: id_of(p.args.get(1))?, max }
+            } else {
+                let Some(to) = p.text("--to") else { return Err(core::usage(&APP, cmd, "plan move needs --to, the folder on the other drive it goes into.", None)) };
+                let folder = p.args.get(1).cloned().unwrap_or_default();
+                use std::os::windows::ffi::OsStrExt;
+                if folder.encode_wide().all(|c| c == u16::from(b' ')) {
+                    return Err(core::usage(&APP, cmd, "The folder to move cannot be empty.", None));
+                }
+                MoveLine::PlanMove { folder, to: to.to_os_string(), max }
+            }
+        }
+        "apply" => {
+            let first = p.args.first();
+            if !first.and_then(|a| a.to_str()).is_some_and(is_plan_id) {
+                return Err(core::usage(&APP, cmd, "That is not a plan id (as plan printed it).", first.map(OsString::as_os_str)));
+            }
+            MoveLine::Apply { plan: first.and_then(|a| a.to_str()).unwrap_or_default().to_string(), max: move_max(p)? }
+        }
+        "finish" => MoveLine::Finish { id: id_of(p.args.first())?, max: move_max(p)? },
+        "forget" => MoveLine::Forget { id: id_of(p.args.first())? },
+        "status" => MoveLine::Status(p.args.first().cloned().unwrap_or_default()),
+        "stop" => MoveLine::Stop(p.args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default()),
+        _ => MoveLine::Runs(p.number("--limit").map_or(20, |n| usize::try_from(n).unwrap_or(usize::MAX))),
+    })
+}
+
+/// A folder held for a whole move command: walked from its drive down (a junction onto a local
+/// folder passed by its target), then opened as itself by handle from its walked parent with
+/// traverse and attribute access, shared for reading and writing, never deleting, and proved the
+/// folder the walk reached (its file id). While it lives neither it nor any folder above it can be
+/// renamed or removed. A drive's root is held by the walk itself (a root cannot be renamed).
+struct Hold {
+    /// Where it is, plain (`X:\...`), as the drive stores its names.
+    root: PathBuf,
+    file: Option<std::fs::File>,
+    walked: Option<guard::Walked>,
+}
+
+/// A raw handle lent to the guard's handle operations (the owner keeps it open).
+struct Raw(std::os::windows::io::RawHandle);
+
+impl std::os::windows::io::AsRawHandle for Raw {
+    fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+        self.0
+    }
+}
+
+impl Hold {
+    fn raw(&self) -> Option<Raw> {
+        use std::os::windows::io::AsRawHandle;
+        match (&self.file, &self.walked) {
+            (Some(f), _) => Some(Raw(f.as_raw_handle())),
+            (None, Some(w)) => w.folder().map(|h| Raw(h.as_raw_handle())),
+            _ => None,
+        }
+    }
+
+    /// Still at its place: the path Windows gives for the held handle is `root`.
+    fn still(&self) -> bool {
+        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+        let Some(h) = self.raw() else { return false };
+        let mut buf = vec![0u16; 32 * 1024];
+        // SAFETY: the held handle (kept open by `self`) and a buffer of the length given.
+        let n = unsafe { GetFinalPathNameByHandleW(h.0 as _, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+        if n == 0 || n >= buf.len() {
+            return false;
+        }
+        use std::os::windows::ffi::OsStringExt;
+        let p = crate::scan::normalize(&PathBuf::from(OsString::from_wide(&buf[..n])));
+        crate::relocate::same_path(&p, &self.root)
+    }
+}
+
+/// A walk's refusal as its word (not there is `not_found`).
+fn walk_word(r: WalkRefusal) -> &'static str {
+    match r {
+        WalkRefusal::Missing { .. } => "not_found",
+        r => r.word(),
+    }
+}
+
+/// A walked verbatim path in its plain form (`X:\...`), or None when it is no drive path.
+fn plain_drive_path(p: &Path) -> Option<PathBuf> {
+    let n = crate::scan::normalize(p);
+    let s = n.as_os_str().encode_wide_vec();
+    (s.len() >= 3 && s[1] == u16::from(b':') && s[2] == u16::from(b'\\') && s[0] < 128 && (s[0] as u8).is_ascii_alphabetic()).then_some(n)
+}
+
+trait WideVec {
+    fn encode_wide_vec(&self) -> Vec<u16>;
+}
+
+impl WideVec for std::ffi::OsStr {
+    fn encode_wide_vec(&self) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        self.encode_wide().collect()
+    }
+}
+
+/// `c` held for the command (`Hold`). Err: the word.
+fn hold_folder(c: &Checked) -> Result<Hold, &'static str> {
+    let rules = guard::WalkRules { junctions: true, ..guard::WalkRules::default() };
+    let w = guard::walk(c, rules).map_err(walk_word)?;
+    if !w.is_folder() {
+        return Err("not_a_folder");
+    }
+    let root = plain_drive_path(w.as_path()).ok_or("network")?;
+    let id = w.folder().ok_or("unreadable")?.stat().map_err(|e| e.word())?.id;
+    let Some(name) = w.names().last().cloned() else { return Ok(Hold { root, file: None, walked: Some(w) }) };
+    let parent = w.as_path().parent().ok_or("unreadable")?;
+    let pc = guard::check_path(parent, Path::new(""), &guard::NoPlaces).map_err(Refusal::word)?;
+    let pw = guard::walk(&pc, rules).map_err(walk_word)?;
+    let ph = pw.folder().ok_or("unreadable")?;
+    // FILE_TRAVERSE | FILE_READ_ATTRIBUTES; FILE_OPEN; FILE_DIRECTORY_FILE.
+    let how = guard::OpenIn { access: 0x20 | 0x80, share: 1 | 2, disposition: 1, options: 1, attributes: 0 };
+    let f = guard::open_in(ph, &name, how).map_err(|e| e.word())?;
+    let e = guard::stat_handle(&f).map_err(|e| e.word())?;
+    if e.is_link() || !e.is_folder() {
+        return Err("link");
+    }
+    if id == [0; 16] || e.id != id {
+        return Err("changed");
+    }
+    Ok(Hold { root, file: Some(f), walked: None })
+}
+
+/// The name a held folder stores for the entry `name` (its case; a short 8.3 alias is refused as
+/// `odd_name`, never taken for the entry it stands for). Err: the word.
+fn stored_name(h: &Hold, name: &std::ffi::OsStr) -> Result<OsString, &'static str> {
+    let raw = h.raw().ok_or("unreadable")?;
+    // FILE_READ_ATTRIBUTES, shared every way; FILE_OPEN; as itself.
+    let how = guard::OpenIn { access: 0x80, share: 7, disposition: 1, options: 0, attributes: 0 };
+    let f = guard::open_in(&raw, name, how).map_err(|e| match e {
+        AtError::Missing => "not_found",
+        AtError::Name => "odd_name",
+        e => e.word(),
+    })?;
+    let e = guard::stat_handle(&f).map_err(|e| e.word())?;
+    Ok(if e.name.is_empty() { name.to_os_string() } else { e.name })
+}
+
+/// A guard error of the held operations as an I/O error for the engine.
+fn at_io(e: AtError) -> std::io::Error {
+    match e {
+        AtError::Io(e) => e,
+        AtError::Exists => std::io::Error::from_raw_os_error(183),
+        AtError::Busy => std::io::Error::from_raw_os_error(32),
+        AtError::Missing => std::io::Error::from_raw_os_error(2),
+        e => std::io::Error::other(e.word()),
+    }
+}
+
+/// The junction at `name` inside the folder held by `parent`, leading to `target`: made new by
+/// that handle (FILE_CREATE: never over anything there, a link of that name included), its reparse
+/// data set on the handle that made it; removed by that handle again when the data cannot be set.
+fn junction_at(parent: &Raw, name: &std::ffi::OsStr, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    let buf = crate::relocate::win::junction_buffer(target)?;
+    // GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES; no sharing; FILE_CREATE; FILE_DIRECTORY_FILE.
+    let how = guard::OpenIn { access: 0x4000_0000 | 0x0001_0000 | 0x80, share: 0, disposition: 2, options: 1, attributes: 0 };
+    let f = guard::open_in(parent, name, how).map_err(at_io)?;
+    let mut got = 0u32;
+    // SAFETY: the folder just made (kept open by `f`), the reparse buffer of the length given.
+    let ok = unsafe { DeviceIoControl(f.as_raw_handle() as _, FSCTL_SET_REPARSE_POINT, buf.as_ptr().cast(), buf.len() as u32, std::ptr::null_mut(), 0, &mut got, std::ptr::null_mut()) } != 0;
+    if ok {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    let _ = guard::delete_by_handle(&f, true);
+    Err(e)
+}
+
+/// The engine's disk for one move command: the real one (or the engine's fake drives) with every
+/// change, listing, copy and hash confined to the held folders, a place off this PC never looked
+/// at, each held folder proved at its place at every step, and the one link this command may make
+/// made by handle (`junction_at`). Anything else is refused as an I/O error, which the engine
+/// answers as it answers any failure (it puts back what it began).
+struct Confined<'a> {
+    inner: &'a dyn crate::relocate::fs::Fs,
+    holds: &'a [Hold],
+    /// The link this command may make: at, leading to.
+    link: Option<(PathBuf, PathBuf)>,
+    broken: std::sync::atomic::AtomicBool,
+    /// Told each step's name (a move's id is learned at "journaled").
+    seen: &'a (dyn Fn(&str) + Sync),
+    /// The folder being copied, held while its files are copied (`Grab`).
+    grab: Grab,
+}
+
+/// The folder a move copies (the moved folder; a move back: the copy), opened as itself by its
+/// held parent's handle and held without delete sharing while its files are copied (SPACEP-2: it
+/// cannot be renamed or swapped for a link meanwhile). Taken at the step after the journal is
+/// written ("journaled", "back-journaled": after the engine's own plan, which asks whether the
+/// folder may be renamed), proved the plan's folder by its file id (else the copy's folder is
+/// never made: nothing changes); let go at the step after the copy ("copied", "back-copied"), right
+/// before the engine renames it aside on a handle that proves its identity again.
+#[derive(Default)]
+struct Grab {
+    /// Which held folder it is in, its name, its identity.
+    want: Mutex<Option<(usize, OsString, crate::relocate::win::Identity)>>,
+    held: Mutex<Option<std::fs::File>>,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+fn outside() -> std::io::Error {
+    std::io::Error::other("outside the folders this command holds")
+}
+
+impl Confined<'_> {
+    fn inside(&self, p: &Path) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        if self.broken.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("a folder this command holds is no longer at its place"));
+        }
+        if self.holds.iter().any(|h| crate::relocate::within(p, &h.root)) { Ok(()) } else { Err(outside()) }
+    }
+
+    /// A place outside the held folders is looked at only when it is on this PC (judged by its
+    /// text and a walk that contacts nothing: `cli_guard::on_this_pc`).
+    fn may_look(&self, p: &Path) -> std::io::Result<()> {
+        if self.holds.iter().any(|h| crate::relocate::within(p, &h.root)) || guard::on_this_pc(p) { Ok(()) } else { Err(std::io::Error::from_raw_os_error(2)) }
+    }
+}
+
+impl crate::relocate::fs::Fs for Confined<'_> {
+    fn item(&self, p: &Path, follow: bool) -> std::io::Result<crate::relocate::win::Item> {
+        self.may_look(p)?;
+        self.inner.item(p, follow)
+    }
+    fn final_path(&self, p: &Path) -> std::io::Result<PathBuf> {
+        self.may_look(p)?;
+        self.inner.final_path(p)
+    }
+    fn volume(&self, p: &Path) -> std::io::Result<crate::relocate::win::Volume> {
+        self.inside(p)?;
+        self.inner.volume(p)
+    }
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::relocate::win::Entry>> {
+        self.inside(dir)?;
+        self.inner.list(dir)
+    }
+    fn holders(&self, files: &[PathBuf], stop: &dyn Fn() -> bool) -> Result<Vec<(u32, String)>, String> {
+        if let Some(f) = files.iter().find(|f| self.inside(f).is_err()) {
+            return Err(format!("{} is outside the folders this command holds", crate::relocate::show(f)));
+        }
+        self.inner.holders(files, stop)
+    }
+    fn may_rename(&self, dir: &Path) -> std::io::Result<()> {
+        self.inside(dir)?;
+        self.inner.may_rename(dir)
+    }
+    fn may_add(&self, dir: &Path) -> std::io::Result<()> {
+        self.inside(dir)?;
+        self.inner.may_add(dir)
+    }
+    fn create_dir(&self, p: &Path) -> std::io::Result<()> {
+        self.inside(p)?;
+        if self.grab.failed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(std::io::Error::other("the folder to copy is not the one planned (it could not be held as itself)"));
+        }
+        self.inner.create_dir(p)
+    }
+    fn copy_dacl(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.inside(from)?;
+        self.inside(to)?;
+        self.inner.copy_dacl(from, to)
+    }
+    fn copy_dir_attributes(&self, from: &Path, to: &Path) {
+        if self.inside(from).is_ok() && self.inside(to).is_ok() {
+            self.inner.copy_dir_attributes(from, to)
+        }
+    }
+    fn copy_dir_times(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.inside(from)?;
+        self.inside(to)?;
+        self.inner.copy_dir_times(from, to)
+    }
+    fn dacl(&self, p: &Path) -> std::io::Result<Option<String>> {
+        self.inside(p)?;
+        self.inner.dacl(p)
+    }
+    fn set_dacl(&self, p: &Path, sddl: &str) -> std::io::Result<()> {
+        self.inside(p)?;
+        self.inner.set_dacl(p, sddl)
+    }
+    fn flush(&self, p: &Path) -> std::io::Result<()> {
+        self.inside(p)?;
+        self.inner.flush(p)
+    }
+    fn copy(&self, src: &Path, dst: &Path, step: &dyn Fn(u64) -> bool) -> std::io::Result<bool> {
+        self.inside(src)?;
+        self.inside(dst)?;
+        self.inner.copy(src, dst, step)
+    }
+    fn hash(&self, p: &Path, unbuffered: bool, stop: &dyn Fn() -> bool, read: &dyn Fn(u64)) -> std::io::Result<Option<crate::relocate::win::Digest>> {
+        self.inside(p)?;
+        self.inner.hash(p, unbuffered, stop, read)
+    }
+    fn rename_if(&self, from: &Path, to: &Path, is: &dyn Fn(&crate::relocate::win::Item) -> bool) -> std::io::Result<bool> {
+        self.inside(from)?;
+        self.inside(to)?;
+        self.inner.rename_if(from, to, is)
+    }
+    fn junction(&self, at: &Path, target: &Path) -> std::io::Result<()> {
+        self.inside(at)?;
+        let ok = self.link.as_ref().is_some_and(|(a, t)| crate::relocate::same_path(a, at) && crate::relocate::same_path(t, target));
+        if !ok {
+            return Err(std::io::Error::other("not the link this command may make"));
+        }
+        let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else { return Err(outside()) };
+        let hold = self.holds.iter().find(|h| crate::relocate::same_path(&h.root, parent)).ok_or_else(outside)?;
+        junction_at(&hold.raw().ok_or_else(outside)?, name, target)
+    }
+    fn junction_target(&self, at: &Path) -> std::io::Result<Option<PathBuf>> {
+        self.inside(at)?;
+        self.inner.junction_target(at)
+    }
+    fn remove_dir(&self, p: &Path) -> std::io::Result<()> {
+        self.inside(p)?;
+        remove_dir_held(p)
+    }
+    fn remove_tree(&self, p: &Path) -> std::io::Result<()> {
+        self.inside(p)?;
+        remove_tree_held(self.inner, p)
+    }
+    fn remove_tree_if(&self, p: &Path, is: &dyn Fn(&crate::relocate::win::Item) -> bool) -> std::io::Result<bool> {
+        self.inside(p)?;
+        remove_tree_held_if(self.inner, p, is)
+    }
+    fn same_prefix(&self, copy: &Path, original: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<Option<bool>> {
+        self.inside(copy)?;
+        self.inside(original)?;
+        self.inner.same_prefix(copy, original, stop)
+    }
+    fn streams(&self, p: &Path) -> std::io::Result<Vec<OsString>> {
+        self.inside(p)?;
+        self.inner.streams(p)
+    }
+    fn checkpoint(&self, at: &str) {
+        if (at == "journaled" || at == "back-journaled")
+            && let Some((i, name, id)) = self.grab.want.lock().ok().and_then(|mut w| w.take())
+        {
+            match self.holds.get(i).ok_or("unreadable").and_then(|h| hold_inside(h, &name, &id)) {
+                Ok(f) => *self.grab.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(f),
+                Err(_) => self.grab.failed.store(true, std::sync::atomic::Ordering::Relaxed),
+            }
+        }
+        if (at == "copied" || at == "back-copied")
+            && let Ok(mut g) = self.grab.held.lock()
+        {
+            *g = None;
+        }
+        // Each step but the per-file ones: every held folder is still at its place.
+        if !at.contains(' ') && !self.holds.iter().all(Hold::still) {
+            self.broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        (self.seen)(at);
+        self.inner.checkpoint(at);
+    }
+}
+
+/// `p` walked from its drive down with no link passed at any step, and held (`cli_guard::walk`).
+fn walk_held(p: &Path) -> std::io::Result<guard::Walked> {
+    let c = guard::check_path(p, Path::new(""), &guard::NoPlaces).map_err(|r| std::io::Error::other(r.word()))?;
+    guard::walk(&c, guard::WalkRules::default()).map_err(|r| match r {
+        WalkRefusal::Missing { .. } => std::io::Error::from_raw_os_error(2),
+        r => std::io::Error::other(r.word()),
+    })
+}
+
+/// A name the guard's by-handle opens refuse (it ends in a dot or a space: Windows' own rules let
+/// such a name exist, and only a verbatim path reaches it).
+fn odd_tail(name: &std::ffi::OsStr) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    matches!(name.encode_wide().last(), Some(46 | 32))
+}
+
+/// FILE_DELETE | FILE_READ_ATTRIBUTES, shared every way, FILE_OPEN, as itself.
+const DELETE_ME: guard::OpenIn = guard::OpenIn { access: 0x0001_0000 | 0x80, share: 7, disposition: 1, options: 0, attributes: 0 };
+
+/// The engine's `remove_tree` for the command line (SPACEP-3), BY HANDLE: the folder above walked
+/// and held, each entry looked at as itself through that handle, a folder walked as itself (no
+/// link at any step) and held while its entries go, each entry opened as itself by its folder's
+/// handle, proved the one listed (file id, kind) and deleted by that handle; a link goes as the
+/// link, never through it. A swap between a look and a delete is refused, never followed. An
+/// entry whose name ends in a dot or a space (which the by-handle opens refuse) is removed by path,
+/// as the window removes it.
+fn remove_tree_held(inner: &dyn crate::relocate::fs::Fs, p: &Path) -> std::io::Result<()> {
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else { return Err(outside()) };
+    if odd_tail(name) {
+        return inner.remove_tree(p);
+    }
+    let pw = walk_held(parent)?;
+    let ph = pw.folder().ok_or_else(outside)?;
+    let e = guard::stat_at(ph, name).map_err(at_io)?;
+    remove_entry(inner, ph, parent, &e)
+}
+
+/// `remove_tree_held` only while what `p` names is what `is` accepts (L1): the entry opened as
+/// itself by its held folder's handle, `is` asked of what that handle says (identity, kind), and
+/// the file id it proved carried into every later step of the removal (each step compares the id
+/// it opens with it). Ok(false): it is not, nothing removed. A name ending in a dot or a space goes
+/// by the engine's own identity-checked route.
+fn remove_tree_held_if(inner: &dyn crate::relocate::fs::Fs, p: &Path, is: &dyn Fn(&crate::relocate::win::Item) -> bool) -> std::io::Result<bool> {
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else { return Err(outside()) };
+    if odd_tail(name) {
+        return inner.remove_tree_if(p, is);
+    }
+    let pw = walk_held(parent)?;
+    let ph = pw.folder().ok_or_else(outside)?;
+    let e = guard::stat_at(ph, name).map_err(at_io)?;
+    // FILE_READ_ATTRIBUTES, shared every way, FILE_OPEN, as itself.
+    let look = guard::OpenIn { access: 0x80, share: 7, disposition: 1, options: 0, attributes: 0 };
+    let f = guard::open_in(ph, name, look).map_err(at_io)?;
+    let held = crate::relocate::win::item_of_file(&f)?;
+    drop(f);
+    // `is` judges what the engine's disk says of it (its volume as that disk names it: the dev
+    // seam's fake drives too); the handle binds it: the same file id as the entry listed.
+    let it = inner.item(p, false)?;
+    if !is(&it) || held.ident.file != e.id || it.ident.file != e.id || held.tag.is_some() {
+        return Ok(false);
+    }
+    remove_entry(inner, ph, parent, &e).map(|()| true)
+}
+
+fn remove_entry(inner: &dyn crate::relocate::fs::Fs, ph: &guard::Held, parent: &Path, e: &guard::Entry) -> std::io::Result<()> {
+    let here = parent.join(&e.name);
+    if odd_tail(&e.name) {
+        return inner.remove_tree(&here);
+    }
+    if e.is_folder() {
+        let w = walk_held(&here)?;
+        let h = w.folder().ok_or_else(outside)?;
+        if h.stat().map_err(at_io)?.id != e.id {
+            return Err(std::io::Error::other("a folder changed while it was removed"));
+        }
+        loop {
+            let l = guard::list_at(h, 100_000).map_err(at_io)?;
+            for c in &l.entries {
+                remove_entry(inner, h, &here, c)?;
+            }
+            if !l.cut {
+                break;
+            }
+        }
+    }
+    let f = guard::open_in(ph, &e.name, DELETE_ME).map_err(at_io)?;
+    let now = guard::stat_handle(&f).map_err(at_io)?;
+    if now.id != e.id || now.is_link() != e.is_link() || (now.attributes ^ e.attributes) & 0x10 != 0 {
+        return Err(std::io::Error::other("an entry changed while it was removed"));
+    }
+    guard::delete_by_handle(&f, true).map_err(at_io)
+}
+
+/// The engine's `remove_dir` (an empty folder, or a link itself) for the command line, by handle:
+/// the folder above walked and held, the entry opened as itself through it, a folder or a link to
+/// one only, deleted by that handle (a folder that is not empty stays: ERROR_DIR_NOT_EMPTY).
+fn remove_dir_held(p: &Path) -> std::io::Result<()> {
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else { return Err(outside()) };
+    let pw = walk_held(parent)?;
+    let ph = pw.folder().ok_or_else(outside)?;
+    let f = guard::open_in(ph, name, DELETE_ME).map_err(at_io)?;
+    let now = guard::stat_handle(&f).map_err(at_io)?;
+    if now.attributes & 0x10 == 0 {
+        return Err(std::io::Error::from_raw_os_error(267));
+    }
+    guard::delete_by_handle(&f, true).map_err(at_io)
+}
+
+/// The folder `name` inside the held folder `h`, opened as itself and held without delete sharing
+/// (traverse and attribute access; others may read and write in it), proved to be the folder of
+/// file id `id` (SPACEP-2). Err: the word.
+fn hold_inside(h: &Hold, name: &std::ffi::OsStr, id: &crate::relocate::win::Identity) -> Result<std::fs::File, &'static str> {
+    // A FAT or exFAT identity is not full (its index in the first eight bytes, as the guard reads
+    // it too): compared as read, never refused for that (M2).
+    if id.file == [0; 16] {
+        return Err("changed");
+    }
+    let raw = h.raw().ok_or("unreadable")?;
+    let how = guard::OpenIn { access: 0x20 | 0x80, share: 1 | 2, disposition: 1, options: 1, attributes: 0 };
+    let f = guard::open_in(&raw, name, how).map_err(|e| e.word())?;
+    let e = guard::stat_handle(&f).map_err(|e| e.word())?;
+    if e.is_link() || !e.is_folder() || e.id != id.file {
+        return Err("changed");
+    }
+    Ok(f)
+}
+
+/// A saved move plan. Its id is `base` and the start of the SHA-256 of these exact bytes.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MovePlanFile {
+    pub format: u32,
+    pub base: String,
+    /// `move` or `move_back`.
+    pub kind: String,
+    /// move: the folder that moves; move_back: its old path (the link).
+    pub folder: PathBuf,
+    /// move: the folder picked to go into.
+    pub into: Option<PathBuf>,
+    /// Where the data goes.
+    pub to: PathBuf,
+    /// The folder that moves (move: the original; move_back: the copy), as the plan saw it.
+    pub ident: crate::relocate::win::Identity,
+    /// move: the destination folder's identity.
+    pub into_ident: Option<crate::relocate::win::Identity>,
+    pub to_real: PathBuf,
+    /// move_back: the move's id and the SHA-256 of its journal record as the plan read it.
+    pub move_id: Option<String>,
+    pub record: Option<String>,
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    pub to_root: String,
+    pub to_fs: String,
+}
+
+/// A journal record's fingerprint (the SHA-256 of its JSON, as the engine serialises it).
+fn record_hash(r: &Record) -> Option<String> {
+    let body = serde_json::to_vec(r).ok()?;
+    let d = crate::relocate::win::sha256(&body).ok()?;
+    Some(d.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The plain path as a document shows it.
+fn path_j(p: &Path) -> core::J {
+    core::J::Str(shown(p).0)
+}
+
+fn opt_path_j(p: Option<&Path>) -> core::J {
+    p.map_or(core::J::Null, path_j)
+}
+
+/// The engine's environment for a move command, with VibeSpace's move journal folder held as its
+/// own for the command (a link, a share or a placeholder refuses it). `make`: made when missing
+/// (apply, finish, forget); a plan makes nothing, and a missing folder is no move.
+#[allow(clippy::result_large_err)] // core's Failure, handed straight on
+fn move_env(s: &Services, make: bool) -> Result<(crate::relocate::Env, Option<guard::OwnFolder>), Failure> {
+    let held = match guard::own_folder(&s.local_data, &["moves"], make) {
+        Ok(h) => Some(h),
+        Err(WalkRefusal::Missing { .. }) if !make => None,
+        Err(r) => return Err(Failure::refused("VibeSpace's move journal folder is not a plain folder of its own on this PC, so nothing was read or written there.", walk_word(r))),
+    };
+    let env = (s.relocate_env)();
+    if !env.journal.as_ref().is_some_and(|j| crate::relocate::same_path(&j.dir, &s.local_data.join("moves"))) {
+        return Err(Failure::new("internal", INTERNAL));
+    }
+    Ok((env, held))
+}
+
+/// VibeSpace's move plans folder, held as its own (`make`: by plan only); 30-day prune.
+#[allow(clippy::result_large_err)] // core's Failure, handed straight on
+fn move_plans(s: &Services, make: bool) -> Result<guard::OwnFolder, Failure> {
+    let plans = guard::own_folder(&s.local_data, &["move-plans"], make).map_err(|r| match r {
+        WalkRefusal::Missing { .. } => Failure::new("not_found", "There is no plan with that id: it was never made, or it is more than 30 days old."),
+        r => Failure::refused("VibeSpace's move plans folder is not a plain folder of its own on this PC, so nothing was read or written there.", r.word()),
+    })?;
+    let cutoff = now_ms().saturating_sub(PLAN_KEEP_DAYS * 86_400_000);
+    let old = |n: &std::ffi::OsStr| n.to_str().and_then(plan_file_id).is_some_and(|id| is_plan_id(id) && plan_time(id).is_some_and(|ms| ms < cutoff));
+    let _ = plans.prune(&old, Duration::ZERO);
+    Ok(plans)
+}
+
+/// The record of move `id` as the journal says it now (`read_moves`, by handle: never the window's
+/// reader).
+#[allow(clippy::result_large_err)] // core's Failure, handed straight on
+fn record_of(s: &Services, id: &str) -> Result<Record, Failure> {
+    let (records, _) = (s.moves)().map_err(not_read)?;
+    records.into_iter().find(|r| r.id == id).ok_or_else(|| Failure::new("not_found", "There is no move with that id in VibeSpace's journal.").with_value(std::ffi::OsStr::new(id)))
+}
+
+const HELD_REFUSED: &str = "A folder this command works in could not be held as itself (error.state says why), so nothing was done.";
+
+/// The folders a journal record's move works in (the original's and the copy's), held. Their
+/// places come from the journal, judged with no server known, and must be reached as the journal
+/// spells them (a junction on the way: `link`).
+#[allow(clippy::result_large_err)] // core's Failure, handed straight on
+fn hold_record(rec: &Record) -> Result<[Hold; 2], Failure> {
+    let one = |p: &Path| -> Result<Hold, Failure> {
+        let refused = |w: &'static str| Failure::refused(HELD_REFUSED, w).with_path(p);
+        let parent = p.parent().ok_or_else(|| refused("drive"))?;
+        let c = guard::check_path(parent, Path::new(""), &guard::NoPlaces).map_err(|r| refused(r.word()))?;
+        let h = hold_folder(&c).map_err(refused)?;
+        if !crate::relocate::same_path(&h.root, &crate::scan::normalize(parent)) {
+            return Err(refused("link"));
+        }
+        Ok(h)
+    };
+    Ok([one(&rec.source())?, one(&rec.target())?])
+}
+
+/// Where each side of a move is, as words (`run::sides`).
+fn sides_j(fs: &dyn crate::relocate::fs::Fs, rec: &Record) -> core::J {
+    let place = |l: &str| match l {
+        "FOLDER" => "folder",
+        "ORIGINAL" => "original",
+        "COPY" => "copy",
+        "COPIED BACK" => "copied_back",
+        _ => "copy_aside",
+    };
+    core::J::Arr(crate::relocate::run::sides(fs, rec).iter().map(|s| core::J::obj(vec![("place", core::J::from(place(&s.label))), ("path", path_j(&s.path)), ("state", core::J::from(word_of(SIDE_WORDS, &s.state, "other")))])).collect())
+}
+
+/// The brakes of a running move: the window's Cancel (`stop`, while files are copied) and Stop
+/// (`check`, while the copy is checked against the original), worked by a watcher thread from the
+/// time limit and from stop requests; and what the engine said last.
+struct Brakes {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    check: Arc<std::sync::atomic::AtomicBool>,
+    timed: Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<std::sync::atomic::AtomicBool>,
+    last: Arc<Mutex<crate::relocate::run::Progress>>,
+    done: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// The check before the original goes is under way and not complete: Stop has something to stop
+/// (the window's `stoppable`).
+fn check_stoppable(p: &crate::relocate::run::Progress) -> bool {
+    !p.removing && p.against.is_some_and(|(done, files, ..)| done < files)
+}
+
+/// What the run module's watcher needs of a background run.
+struct RunWatch {
+    cfg: crate::cli_runs::Config,
+    id: String,
+    file: PathBuf,
+    now: Arc<Mutex<RunNow>>,
+}
+
+impl Brakes {
+    /// The watcher: every STOP_LOOK_MS, the time limit and (in a background run) a stop request
+    /// work the brakes as the window's Cancel and Stop buttons are offered (Cancel while files are
+    /// copied, when `cancel` allows it; Stop while the check can be stopped); a request that comes
+    /// when neither is offered waits for the next point one is. A background run's file is saved
+    /// every RUN_SAVE_MS.
+    fn new(deadline: Instant, cancel: bool, run: Option<RunWatch>) -> Brakes {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut b = Brakes {
+            stop: Arc::new(AtomicBool::new(false)),
+            check: Arc::new(AtomicBool::new(false)),
+            timed: Arc::new(AtomicBool::new(false)),
+            asked: Arc::new(AtomicBool::new(false)),
+            last: Arc::new(Mutex::new(crate::relocate::run::Progress::default())),
+            done: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        };
+        let (stop, check, timed, asked, last, done) = (b.stop.clone(), b.check.clone(), b.timed.clone(), b.asked.clone(), b.last.clone(), b.done.clone());
+        let thread = std::thread::spawn(move || {
+            let mut saved = Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_millis(STOP_LOOK_MS));
+                if done.load(Ordering::Relaxed) {
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    timed.store(true, Ordering::Relaxed);
+                }
+                if let Some(r) = &run
+                    && !asked.load(Ordering::Relaxed)
+                    && crate::cli_runs::pending(&r.cfg, &r.id, "stop")
+                {
+                    asked.store(true, Ordering::Relaxed);
+                }
+                if timed.load(Ordering::Relaxed) || asked.load(Ordering::Relaxed) {
+                    let p = last.lock().map(|p| p.clone()).unwrap_or_default();
+                    if check_stoppable(&p) {
+                        check.store(true, Ordering::Relaxed);
+                    } else if cancel && !p.finishing {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                }
+                if let Some(r) = &run
+                    && saved.elapsed() >= Duration::from_millis(RUN_SAVE_MS)
+                {
+                    saved = Instant::now();
+                    let g = r.now.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.ended {
+                        return;
+                    }
+                    run_save(&r.file, &g);
+                }
+            }
+        });
+        b.thread = Some(thread);
+        b
+    }
+
+    /// The engine's progress: kept for the watcher (and the run file through `tell`).
+    fn heard(&self, p: &crate::relocate::run::Progress) {
+        if let Ok(mut g) = self.last.lock() {
+            *g = p.clone();
+        }
+    }
+
+    /// Why a move that did not happen stopped, when the brakes did it: the time limit or a stop.
+    fn why(&self) -> Option<&'static str> {
+        use std::sync::atomic::Ordering;
+        if self.asked.load(Ordering::Relaxed) {
+            Some("stopped")
+        } else if self.timed.load(Ordering::Relaxed) {
+            Some("time_limit")
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for Brakes {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Words of a move that did not happen: its error code from its state word.
+fn failed_failure(word: &'static str, kept: bool, detail: String) -> Failure {
+    let f = match word {
+        _ if kept => Failure::new("partial", "The move began and did not finish; its journal keeps it, and finish completes it (error.detail says why).").with_state("unfinished"),
+        "busy" => Failure::new("busy", "The window or another command is working on this move right now, so nothing was done.").with_state("busy"),
+        "stopped" | "time_limit" => Failure::new("stopped", "The move was stopped before anything changed for good (error.state says why).").with_state(word),
+        "changed" | "changed_while_moving" => Failure::new("changed", "Something the move depends on changed while it ran, so it was put back as it was (error.detail says what).").with_state(word),
+        w => Failure::refused("The move was not done (error.state says why; error.detail in the window's words).", w),
+    };
+    f.with_detail(detail)
+}
+
+/// `plan move <folder> --to <folder>`.
+fn plan_move(folder: &std::ffi::OsStr, to: &std::ffi::OsStr, max: Duration, s: &Services) -> Outcome<Res> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let refused = |p: &Path, w: &'static str| Outcome::fail(Failure::refused(HELD_REFUSED, w).with_path(p));
+    let (fp, tp) = (Path::new(folder), Path::new(to));
+    let src = match guard::check_path(fp, &cwd, s) {
+        Ok(c) => c,
+        Err(r) => return refused(fp, r.word()),
+    };
+    let dst = match guard::check_path(tp, &cwd, s) {
+        Ok(c) => c,
+        Err(r) => return refused(tp, r.word()),
+    };
+    let (Some(parent), Some(name)) = (src.parent(), src.as_path().file_name().map(std::ffi::OsStr::to_os_string)) else { return refused(fp, "drive") };
+    let hp = match hold_folder(&parent) {
+        Ok(h) => h,
+        Err(w) => return refused(fp, w),
+    };
+    let hd = match hold_folder(&dst) {
+        Ok(h) => h,
+        Err(w) => return refused(tp, w),
+    };
+    let stored = match stored_name(&hp, &name) {
+        Ok(n) => n,
+        Err(w) => return refused(fp, w),
+    };
+    let (source, dest) = (hp.root.join(&stored), hd.root.clone());
+    let (env, _journal) = match move_env(s, false) {
+        Ok(x) => x,
+        Err(f) => return Outcome::fail(f),
+    };
+    let holds = [hp, hd];
+    let fs = Confined { inner: &*s.relocate_fs, holds: &holds, link: Some((source.clone(), dest.join(&stored))), broken: Default::default(), seen: &|_| {}, grab: Grab::default() };
+    let deadline = Instant::now() + max;
+    let plan = crate::relocate::plan(&fs, &env, &crate::relocate::Request { source: source.clone(), dest: dest.clone() }, &|| Instant::now() >= deadline);
+    let file = plan.ok().then(|| MovePlanFile {
+        format: 1,
+        base: String::new(),
+        kind: "move".into(),
+        folder: source.clone(),
+        into: Some(dest.clone()),
+        to: plan.to.clone(),
+        ident: plan.from_ident.clone(),
+        into_ident: crate::relocate::fs::Fs::item(&fs, &dest, true).ok().map(|i| i.ident),
+        to_real: plan.to_real.clone(),
+        move_id: None,
+        record: None,
+        files: plan.files,
+        folders: plan.folders,
+        bytes: plan.bytes,
+        to_root: plan.to_root.clone(),
+        to_fs: plan.to_fs.clone(),
+    });
+    plan_answer(s, &plan, file, None, Some(&dest))
+}
+
+/// `plan move-back <move id>`.
+fn plan_back(id: &str, max: Duration, s: &Services) -> Outcome<Res> {
+    let (env, _journal) = match move_env(s, false) {
+        Ok(x) => x,
+        Err(f) => return Outcome::fail(f),
+    };
+    let rec = match record_of(s, id) {
+        Ok(r) => r,
+        Err(f) => return Outcome::fail(f),
+    };
+    if rec.phase != Phase::Done {
+        return Outcome::fail(Failure::refused("That move did not finish, so it cannot be moved back: finish completes it first.", "unfinished"));
+    }
+    let holds = match hold_record(&rec) {
+        Ok(h) => h,
+        Err(f) => return Outcome::fail(f),
+    };
+    let fs = Confined { inner: &*s.relocate_fs, holds: &holds, link: None, broken: Default::default(), seen: &|_| {}, grab: Grab::default() };
+    let deadline = Instant::now() + max;
+    let plan = crate::relocate::plan_back(&fs, &env, &rec, &|| Instant::now() >= deadline);
+    let file = plan.ok().then(|| MovePlanFile {
+        format: 1,
+        base: String::new(),
+        kind: "move_back".into(),
+        folder: rec.source(),
+        into: None,
+        to: rec.source(),
+        ident: plan.from_ident.clone(),
+        into_ident: None,
+        to_real: PathBuf::from(&rec.target_real),
+        move_id: Some(rec.id.clone()),
+        record: record_hash(&rec),
+        files: plan.files,
+        folders: plan.folders,
+        bytes: plan.bytes,
+        to_root: plan.to_root.clone(),
+        to_fs: plan.to_fs.clone(),
+    });
+    plan_answer(s, &plan, file, Some(&rec), None)
+}
+
+/// A plan's answer, its file saved (sealed by its id) when it is ready.
+fn plan_answer(s: &Services, plan: &crate::relocate::Plan, file: Option<MovePlanFile>, rec: Option<&Record>, into: Option<&Path>) -> Outcome<Res> {
+    use crate::format::{bytes, count};
+    use core::J;
+    let mut plan_id = None;
+    if let Some(mut f) = file {
+        let plans = match move_plans(s, true) {
+            Ok(p) => p,
+            Err(f) => return Outcome::fail(f),
+        };
+        f.base = format!("{:015}-{:05}", now_ms().min(999_999_999_999_999), std::process::id() % 100_000);
+        let body = serde_json::to_vec_pretty(&f).unwrap_or_default();
+        let Some(id) = plan_id_for(&f.base, &body) else {
+            return Outcome::fail(Failure::refused("The plan could not be sealed (no SHA-256 from Windows), so there is nothing to apply.", "unreadable"));
+        };
+        if let Err(e) = plans.write(&format!("{id}.json"), &body, false) {
+            return Outcome::fail(Failure::refused("The plan could not be saved in VibeSpace's own folder, so there is nothing to apply.", e.word()));
+        }
+        plan_id = Some(id);
+    }
+    let ready = plan_id.is_some();
+    let back = rec.is_some();
+    let after = plan.free_after();
+    let summary = if ready {
+        let fit = match after {
+            Some(a) if a >= 0 => format!(" {} stays free there after it.", bytes(a as u64)),
+            _ => String::new(),
+        };
+        if back {
+            format!("Ready to move {} ({} files, {} folders) back to its old place; the link there goes.{fit}", bytes(plan.bytes), count(plan.files), count(plan.folders))
+        } else {
+            format!("Ready to move {} ({} files, {} folders) to the other drive and leave a link at its old path.{fit}", bytes(plan.bytes), count(plan.files), count(plan.folders))
+        }
+    } else {
+        format!("Nothing can be moved: {} (see refusals).", crate::format::plural(plan.refusals.len().max(1) as u64, "reason", "reasons"))
+    };
+    let rows = |v: &[String], key: &str, word: fn(&str) -> &'static str| J::Arr(v.iter().map(|t| J::obj(vec![(key, J::from(word(t))), ("detail", J::from(t.as_str()))])).collect());
+    let link = if back { J::Null } else { J::obj(vec![("at", path_j(&plan.link)), ("leads_to", path_j(&plan.to)), ("kind", J::from("junction"))]) };
+    let expires = plan_id.as_deref().and_then(plan_time).map(|ms| (ms / 1000 + MOVE_PLAN_HOURS * 3600) as u32).and_then(rfc3339);
+    let drive = |r: &str| if r.is_empty() { J::Null } else { J::from(r) };
+    Outcome::ok(Res::J(J::result(
+        summary,
+        vec![
+            ("plan_id", J::from(plan_id)),
+            ("expires", J::from(expires)),
+            ("ready", J::Bool(ready)),
+            ("kind", J::from(if back { "move_back" } else { "move" })),
+            ("move_id", J::from(rec.map(|r| r.id.clone()))),
+            ("folder", path_j(&plan.link)),
+            ("into", opt_path_j(into)),
+            ("to", path_j(&plan.to)),
+            ("link", link),
+            ("files", J::from(plan.files)),
+            ("folders", J::from(plan.folders)),
+            ("bytes", J::from(plan.bytes)),
+            ("on_disk_bytes", J::from(plan.alloc)),
+            ("needs_bytes", J::from(plan.need)),
+            ("free_bytes", J::from(plan.free)),
+            ("free_after_bytes", after.map_or(J::Null, |a| J::Int(a.clamp(i64::MIN as i128, i64::MAX as i128) as i64))),
+            ("from_drive", drive(&plan.from_root)),
+            ("to_drive", drive(&plan.to_root)),
+            ("to_file_system", drive(&plan.to_fs)),
+            ("warnings", rows(&plan.warnings, "warning", warning_word)),
+            ("refusals", rows(&plan.refusals, "state", refusal_word)),
+            ("other_move", J::from(plan.other_move.as_ref().map(|r| r.id.clone()))),
+        ],
+    )))
+}
+
+/// The plan of `id`, read ONCE (capped), its bytes hashed against the id, that same buffer parsed;
+/// not applied yet, not too old.
+#[allow(clippy::result_large_err)] // core's Failure, handed straight on
+fn read_move_plan(plans: &guard::OwnFolder, id: &str) -> Result<MovePlanFile, Failure> {
+    let gone = || Failure::new("not_found", "There is no plan with that id: it was never made, or it is more than 30 days old.").with_value(std::ffi::OsStr::new(id));
+    let body = match plans.read_capped(&format!("{id}.json"), MOVE_PLAN_CAP) {
+        Ok(b) => b,
+        Err(ReadRefusal::Missing) => return Err(gone()),
+        Err(r) => return Err(Failure::refused("The plan could not be read from VibeSpace's own folder, so nothing was moved.", r.word())),
+    };
+    if plan_id_for(&id[..21], &body).as_deref() != Some(id) {
+        return Err(Failure::refused("That plan file is not the one this id names (it was changed after it was made), so nothing was moved.", "not_a_plan"));
+    }
+    let plan = match serde_json::from_slice::<MovePlanFile>(&body) {
+        Ok(p) if p.format == 1 && p.base == id[..21] && (p.kind == "move" || p.kind == "move_back") => p,
+        _ => return Err(Failure::refused("That plan file is not one VibeSpace wrote, so nothing was moved.", "not_a_plan")),
+    };
+    if plan_time(id).is_none_or(|ms| now_ms().saturating_sub(ms) > MOVE_PLAN_HOURS * 3_600_000) {
+        return Err(Failure::refused("That plan is more than 24 hours old: make a new one, so nothing was moved.", "expired"));
+    }
+    if plans.list(100_000).is_ok_and(|l| l.entries.iter().any(|e| e.name == std::ffi::OsString::from(format!("{id}.applied")))) {
+        return Err(Failure::refused("That plan was applied already; a plan is applied once.", "applied"));
+    }
+    Ok(plan)
+}
+
+/// A difference between a plan and the world now, said in `detail` (`changed`, nothing done).
+fn changed(what: &str) -> Failure {
+    Failure::new("changed", "The folder, the destination or the move's journal is not what the plan saw, so nothing was done (error.detail says which).").with_state("changed").with_detail(what)
+}
+
+/// `apply <plan id>`: the plan read once and bound; the plan made again by the window's engine
+/// from the plan's paths (judged with no server known, walked, held) and compared with what the
+/// plan saw; marked applied; then the window's move or move back on that very plan.
+fn apply_move(id: &str, s: &Services, b: &Brakes, tell: &(dyn Fn(&crate::relocate::run::Progress) + Sync), learned: &(dyn Fn(&str) + Sync)) -> Outcome<Res> {
+    let plans = match move_plans(s, false) {
+        Ok(p) => p,
+        Err(f) => return Outcome::fail(f.with_value(std::ffi::OsStr::new(id))),
+    };
+    let plan = match read_move_plan(&plans, id) {
+        Ok(p) => p,
+        Err(f) => return Outcome::fail(f),
+    };
+    let (env, _journal) = match move_env(s, true) {
+        Ok(x) => x,
+        Err(f) => return Outcome::fail(f),
+    };
+    let mark = || plans.write(&format!("{id}.applied"), format!("{{\"at\": {}}}", now_ms()).as_bytes(), false);
+    let marked = |r: Result<(), AtError>| -> Option<Outcome<Res>> {
+        match r {
+            Ok(()) => None,
+            Err(AtError::Exists) => Some(Outcome::fail(Failure::refused("That plan was applied already; a plan is applied once.", "applied"))),
+            Err(e) => Some(Outcome::fail(Failure::refused("The plan could not be marked applied in VibeSpace's own folder, so nothing was moved.", e.word()))),
+        }
+    };
+    let progress = |p: crate::relocate::run::Progress| {
+        b.heard(&p);
+        tell(&p);
+    };
+    // The counts are what the engine found at apply (L2: the window moves what is there at the click).
+    let answer = |kind: &'static str, move_id: Option<String>, outcome: &'static str, (files, bytes): (u64, u64), notes: Vec<String>, error: Option<Failure>| {
+        use crate::format::count;
+        use core::J;
+        let summary = match outcome {
+            "moved" => format!("Moved {} ({} files) to the other drive: its old path is now a link to it.", crate::format::bytes(bytes), count(files)),
+            "moved_back" => format!("Moved {} ({} files) back to its old place: the link is gone and the copy removed.", crate::format::bytes(bytes), count(files)),
+            "unfinished" => "The move began and did not finish: its journal keeps it, and finish completes it.".to_string(),
+            "not_moved_back" => "Nothing was moved back; it is still moved (error says why).".to_string(),
+            _ => "Nothing was moved (error says why).".to_string(),
+        };
+        let summary = if notes.is_empty() { summary } else { format!("{summary} {} (see notes).", crate::format::plural(notes.len() as u64, "note", "notes")) };
+        let res = Res::J(J::result(
+            summary,
+            vec![
+                ("plan_id", J::from(id)),
+                ("kind", J::from(kind)),
+                ("move_id", J::from(move_id)),
+                ("outcome", J::from(outcome)),
+                ("folder", path_j(&plan.folder)),
+                ("to", path_j(&plan.to)),
+                ("files", J::from(files)),
+                ("bytes", J::from(bytes)),
+                ("notes", J::Arr(notes.into_iter().map(J::Str).collect())),
+            ],
+        ));
+        Outcome { result: Some(res), error }
+    };
+    if plan.kind == "move_back" {
+        let Some(move_id) = plan.move_id.clone().filter(|m| is_move_id(m)) else { return Outcome::fail(Failure::refused("That plan file is not one VibeSpace wrote, so nothing was moved.", "not_a_plan")) };
+        let rec = match record_of(s, &move_id) {
+            Ok(r) => r,
+            Err(_) => return Outcome::fail(changed("the move's record is no longer in the journal")),
+        };
+        if record_hash(&rec) != plan.record || rec.phase != Phase::Done {
+            return Outcome::fail(changed("the move's record in the journal changed since the plan"));
+        }
+        let holds = match hold_record(&rec) {
+            Ok(h) => h,
+            Err(f) => return Outcome::fail(f),
+        };
+        let fs = Confined { inner: &*s.relocate_fs, holds: &holds, link: None, broken: Default::default(), seen: &|_| {}, grab: Grab::default() };
+        let stop = || b.stop.load(std::sync::atomic::Ordering::Relaxed);
+        let now = crate::relocate::plan_back(&fs, &env, &rec, &stop);
+        if let Some(r) = now.refusals.first() {
+            return Outcome::fail(failed_failure(b.why().filter(|_| refusal_word(r) == "time_limit").unwrap_or_else(|| refusal_word(r)), false, r.clone()));
+        }
+        if !now.from_ident.same(&plan.ident) {
+            return Outcome::fail(changed("the copy is not the one the plan saw (its identity)"));
+        }
+        let Some(name) = rec.target().file_name().map(std::ffi::OsStr::to_os_string) else { return Outcome::fail(changed("the copy has no name")) };
+        *fs.grab.want.lock().unwrap_or_else(|e| e.into_inner()) = Some((1, name, plan.ident.clone()));
+        let (files, bytes) = (now.files, now.bytes);
+        if let Some(o) = marked(mark()) {
+            return o;
+        }
+        return match crate::relocate::run::move_back_bound(&fs, &env, &rec, &b.stop, &b.check, &progress) {
+            Ok(notes) => answer("move_back", Some(move_id), "moved_back", (files, bytes), notes, None),
+            Err(f) => {
+                let word = b.why().filter(|_| failed_word(&f.why) == "stopped").unwrap_or_else(|| failed_word(&f.why));
+                answer("move_back", Some(move_id), if f.kept { "unfinished" } else { "not_moved_back" }, (files, bytes), Vec::new(), Some(failed_failure(word, f.kept, f.why)))
+            }
+        };
+    }
+    // A move: the plan's paths judged with no server known, held, and named as before.
+    let refused = |p: &Path, w: &'static str| Outcome::fail(Failure::refused(HELD_REFUSED, w).with_path(p));
+    let Some(into) = plan.into.clone() else { return Outcome::fail(Failure::refused("That plan file is not one VibeSpace wrote, so nothing was moved.", "not_a_plan")) };
+    let src = match guard::check_path(&plan.folder, Path::new(""), &guard::NoPlaces) {
+        Ok(c) => c,
+        Err(r) => return refused(&plan.folder, r.word()),
+    };
+    let dst = match guard::check_path(&into, Path::new(""), &guard::NoPlaces) {
+        Ok(c) => c,
+        Err(r) => return refused(&into, r.word()),
+    };
+    let (Some(parent), Some(name)) = (src.parent(), src.as_path().file_name().map(std::ffi::OsStr::to_os_string)) else { return refused(&plan.folder, "drive") };
+    let hp = match hold_folder(&parent) {
+        Ok(h) => h,
+        Err(w) => return refused(&plan.folder, w),
+    };
+    let hd = match hold_folder(&dst) {
+        Ok(h) => h,
+        Err(w) => return refused(&into, w),
+    };
+    let stored = match stored_name(&hp, &name) {
+        Ok(n) => n,
+        Err(w) => return refused(&plan.folder, w),
+    };
+    let (source, dest) = (hp.root.join(&stored), hd.root.clone());
+    if !crate::relocate::same_path(&source, &plan.folder) || !crate::relocate::same_path(&dest, &into) {
+        return Outcome::fail(changed("the folder or the destination is not reached where the plan reached it"));
+    }
+    let holds = [hp, hd];
+    // The move's id, once its journal is made (a background run's file names it at once).
+    let move_id: Mutex<Option<String>> = Mutex::new(None);
+    let local = s.local_data.clone();
+    let folder = plan.folder.clone();
+    let seen = |at: &str| {
+        // Read through the held journal folder by handle (`read_moves`), as every record is (L4).
+        if at == "journaled"
+            && let Ok((records, _)) = read_moves(&local)
+            && let Some(r) = records.iter().find(|r| r.phase == Phase::Copying && crate::relocate::same_path(&r.source(), &folder))
+        {
+            learned(&r.id);
+            if let Ok(mut m) = move_id.lock() {
+                *m = Some(r.id.clone());
+            }
+        }
+    };
+    let fs = Confined { inner: &*s.relocate_fs, holds: &holds, link: Some((source.clone(), plan.to.clone())), broken: Default::default(), seen: &seen, grab: Grab::default() };
+    let stop = || b.stop.load(std::sync::atomic::Ordering::Relaxed);
+    let now = crate::relocate::plan(&fs, &env, &crate::relocate::Request { source, dest: dest.clone() }, &stop);
+    if let Some(r) = now.refusals.first() {
+        return Outcome::fail(failed_failure(b.why().filter(|_| refusal_word(r) == "time_limit").unwrap_or_else(|| refusal_word(r)), false, r.clone()));
+    }
+    let into_now = crate::relocate::fs::Fs::item(&fs, &dest, true).ok().map(|i| i.ident);
+    let same_into = matches!((&into_now, &plan.into_ident), (Some(a), Some(b)) if a.same(b));
+    let differs = if !now.from_ident.same(&plan.ident) {
+        Some("the folder is not the one the plan saw (its identity)")
+    } else if !same_into {
+        Some("the destination is not the folder the plan saw (its identity)")
+    } else if !crate::relocate::same_path(&now.to, &plan.to) || !crate::relocate::same_path(&now.to_real, &plan.to_real) {
+        Some("the copy would not go where the plan said")
+    } else if now.to_fs != plan.to_fs || now.to_root != plan.to_root {
+        Some("the destination's drive is not the one the plan saw")
+    } else {
+        None
+    };
+    if let Some(d) = differs {
+        return Outcome::fail(changed(d));
+    }
+    *fs.grab.want.lock().unwrap_or_else(|e| e.into_inner()) = Some((0, stored.clone(), plan.ident.clone()));
+    let (files, bytes) = (now.files, now.bytes);
+    if let Some(o) = marked(mark()) {
+        return o;
+    }
+    let r = crate::relocate::run::move_planned(&fs, &env, now, &b.stop, &b.check, &progress);
+    let learned_id = move_id.lock().ok().and_then(|m| m.clone());
+    match r {
+        Ok(m) if m.record.phase == Phase::Done => answer("move", Some(m.record.id), "moved", (files, bytes), m.notes, None),
+        Ok(m) => {
+            let detail = m.notes.join("; ");
+            answer("move", Some(m.record.id), "unfinished", (files, bytes), m.notes, Some(failed_failure("unfinished", true, detail)))
+        }
+        Err(f) => {
+            let word = b.why().filter(|_| failed_word(&f.why) == "stopped").unwrap_or_else(|| failed_word(&f.why));
+            let id = if f.kept { learned_id } else { None };
+            answer("move", id, if f.kept { "unfinished" } else { "not_moved" }, (files, bytes), Vec::new(), Some(failed_failure(word, f.kept, f.why)))
+        }
+    }
+}
+
+/// `finish <move id>`: the window's Finish or Put it back (`run::recover_with`) on the journal as it
+/// is now, the folders of the original and the copy held.
+fn finish_move(id: &str, s: &Services, b: &Brakes, tell: &(dyn Fn(&crate::relocate::run::Progress) + Sync)) -> Outcome<Res> {
+    use core::J;
+    let (env, _journal) = match move_env(s, false) {
+        Ok(x) => x,
+        Err(f) => return Outcome::fail(f),
+    };
+    let rec = match record_of(s, id) {
+        Ok(r) => r,
+        Err(f) => return Outcome::fail(f),
+    };
+    let Some(fix) = crate::relocate::run::fix_of(&rec) else {
+        return Outcome::fail(Failure::refused("That move finished: there is nothing to finish (plan move-back moves it back).", "moved"));
+    };
+    let action = if fix == crate::relocate::run::Fix::Finish { "finish" } else { "put_back" };
+    let back = matches!(rec.phase, Phase::BackCopying | Phase::BackAside | Phase::BackSwapped);
+    let holds = match hold_record(&rec) {
+        Ok(h) => h,
+        Err(f) => return Outcome::fail(f),
+    };
+    let fs = Confined { inner: &*s.relocate_fs, holds: &holds, link: Some((rec.source(), rec.target())), broken: Default::default(), seen: &|_| {}, grab: Grab::default() };
+    let progress = |p: crate::relocate::run::Progress| {
+        b.heard(&p);
+        tell(&p);
+    };
+    let r = crate::relocate::run::recover_parts(&fs, &env, &rec, &b.check, &progress);
+    let mut sides = J::Arr(Vec::new());
+    use crate::relocate::run::Recovered;
+    let (outcome, error) = match &r {
+        Ok((Recovered::Nothing, _)) => ("nothing_to_do", None),
+        Ok((Recovered::PutBack | Recovered::BackPutBack, _)) => ("put_back", None),
+        Ok(_) => ("finished", None),
+        Err(e) if e == crate::relocate::run::BUSY => ("stuck", Some(failed_failure("busy", false, e.clone()))),
+        Err(e) if e.starts_with(crate::relocate::run::STOPPED) => ("stuck", Some(Failure::new("stopped", "The check of the copy against the original was stopped: both are kept, and so is the journal.").with_state(b.why().unwrap_or("stopped")).with_detail(e.clone()))),
+        Err(e) if e.starts_with("Nothing was done, and its journal is kept") => ("stuck", Some(Failure::refused("The move's journal names a place VibeSpace never moves, so nothing was done.", "journal_place").with_detail(e.clone()))),
+        Err(e) => {
+            if let Ok(now) = record_of(s, id) {
+                sides = sides_j(&fs, &now);
+            }
+            let message = if back {
+                "The move back cannot go on now (error.detail says why; sides says where everything is). The folder is still moved; finish can be asked again once what error.detail names is put right. Its record is what Move back works from: it is never one to forget."
+            } else {
+                "The move cannot go on now (error.detail says why; sides says where everything is). finish can be asked again once what error.detail names is put right; forget drops VibeSpace's record of it, as the window's Forget this record."
+            };
+            ("stuck", Some(Failure::refused(message, "stuck").with_detail(e.clone())))
+        }
+    };
+    // Where the original is when it could not go on: back in its place (a put back that kept the
+    // copy) is said as it is.
+    let original_back = outcome == "stuck" && !back && crate::relocate::fs::Fs::item(&fs, &rec.source(), false).is_ok_and(|i| i.tag.is_none() && i.ident.same(&rec.source_ident));
+    let summary = match (outcome, &r) {
+        ("finished", _) => "Finished: the folder's old path leads to the copy on the other drive.".to_string(),
+        ("put_back", Ok((Recovered::BackPutBack, _))) => "Put back: the move back did not happen; the folder is still moved (its old path leads to the copy).".to_string(),
+        ("put_back", _) => "Put back: the move did not happen; everything is where it was.".to_string(),
+        ("nothing_to_do", _) => "Nothing to do: the move was finished meanwhile.".to_string(),
+        _ if original_back && rec.phase == Phase::Copying => "The original never left its place; its copy on the other drive was kept, so the move stays open (error says why).".to_string(),
+        _ if original_back => "The original is back in its place; its copy on the other drive was kept, so the move stays open (error says why).".to_string(),
+        _ if back => "The move back could not go on now; the folder is still moved (error says why).".to_string(),
+        _ => "The move could not be finished or put back now (error says why).".to_string(),
+    };
+    let notes: Vec<J> = match &r {
+        Ok((_, n)) => n.iter().map(|x| J::from(x.as_str())).collect(),
+        Err(_) => Vec::new(),
+    };
+    let res = Res::J(J::result(
+        summary,
+        vec![
+            ("move_id", J::from(id)),
+            ("action", J::from(action)),
+            ("outcome", J::from(outcome)),
+            ("folder", path_j(&rec.source())),
+            ("to", path_j(&rec.target())),
+            ("sides", sides),
+            ("notes", J::Arr(notes)),
+        ],
+    ));
+    Outcome { result: Some(res), error }
+}
+
+/// `forget <move id>`: the window's Forget this record (`run::forget`): only the journal file goes.
+fn forget_move(id: &str, s: &Services) -> Outcome<Res> {
+    use core::J;
+    let (env, _journal) = match move_env(s, false) {
+        Ok(x) => x,
+        Err(f) => return Outcome::fail(f),
+    };
+    let rec = match record_of(s, id) {
+        Ok(r) => r,
+        Err(f) => return Outcome::fail(f),
+    };
+    if rec.phase == Phase::Done {
+        return Outcome::fail(Failure::refused("That move finished: its record is what Move back works from, and it is never forgotten.", "moved"));
+    }
+    // Where each side is, looked at only where its folder is on this PC (nothing is contacted).
+    let on_pc = [rec.source(), rec.target()].iter().all(|p| p.parent().is_some_and(guard::on_this_pc));
+    let sides = if on_pc { sides_j(&*s.relocate_fs, &rec) } else { J::Arr(Vec::new()) };
+    // Whether the copy holds anything the original lacks: then, once the record goes, nothing in
+    // VibeSpace points to the only place of it (said, not refused: the window's Forget lets it).
+    let only = if on_pc { crate::relocate::run::copy_holds_more(&*s.relocate_fs, &rec) } else { None };
+    let (outcome, error) = match crate::relocate::run::forget(&env, &rec) {
+        Ok(t) if t.starts_with("Nothing to forget") => ("nothing_to_do", None),
+        Ok(_) => ("forgotten", None),
+        Err(e) if e == crate::relocate::run::BUSY => ("stuck", Some(failed_failure("busy", false, e))),
+        Err(e) => ("stuck", Some(Failure::refused("VibeSpace's record of the move could not be forgotten (error.detail says why).", "changed").with_detail(e))),
+    };
+    let mut summary = match outcome {
+        "forgotten" => "Forgot VibeSpace's record of the move: nothing on the disk was changed.",
+        "nothing_to_do" => "Nothing to forget: the move was finished meanwhile.",
+        _ => "The record was not forgotten (error says why).",
+    }
+    .to_string();
+    if only == Some(true) && outcome == "forgotten" {
+        summary.push_str(" The copy holds files the original does not (or that could not be told): it stays where it is, and is the only place of them.");
+    }
+    let res = Res::J(J::result(summary, vec![("move_id", J::from(id)), ("outcome", J::from(outcome)), ("folder", path_j(&rec.source())), ("to", path_j(&rec.target())), ("copy_holds_more", J::from(only)), ("sides", sides)]));
+    Outcome { result: Some(res), error }
+}
+
+// ---------- background runs: start apply|finish, status, stop, runs ----------
+
+/// The app's local data folder, set once by `run` (the hooks get no services).
+static LOCAL_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static PANIC_DOC: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// The run module's view of VibeSpace: its word, its runs folder, four live runs at most (a move's
+/// own lock keeps two off one move), a read cap above its biggest run file, one state of its own
+/// (`interrupted`: a run whose copy died), and whether the token is elevated (or cannot tell).
+fn runs_config(local_data: &Path) -> crate::cli_runs::Config {
+    let mut c = crate::cli_runs::Config::new(APP.name, local_data.join("runs"), CHILD);
+    c.cap = 4;
+    c.read_cap = RUN_FILE_CAP;
+    c.states = &["interrupted"];
+    c.elevated = guard::elevation() != Some(false);
+    c
+}
+
+/// Error codes a rebuilt run file may carry.
+const RUN_ERRORS: [&str; 8] = ["partial", "refused", "changed", "stopped", "busy", "not_found", "io", "internal"];
+
+/// What a background run's file says: written by the copy (`run_doc`), rebuilt from typed,
+/// re-validated fields by `status` and `runs` (`rebuild_run`), never reprinted.
+#[derive(Clone, Debug, PartialEq)]
+struct RunNow {
+    id: String,
+    pid: Option<u32>,
+    pid_started: Option<i64>,
+    /// apply or finish.
+    command: &'static str,
+    plan: Option<String>,
+    move_id: Option<String>,
+    state: &'static str,
+    /// waiting, copying, checking, finishing, or ended.
+    stage: &'static str,
+    copied: u64,
+    checked: u64,
+    total: u64,
+    /// The check of the copy against the original: files done, files, bytes done, bytes.
+    check: Option<(u64, u64, u64, u64)>,
+    outcome: Option<&'static str>,
+    error: Option<(&'static str, Option<&'static str>)>,
+    ended: bool,
+}
+
+const STAGES: [&str; 5] = ["waiting", "copying", "checking", "finishing", "ended"];
+
+impl RunNow {
+    fn new(id: &str, command: &'static str, plan: Option<String>, move_id: Option<String>, state: &'static str) -> RunNow {
+        RunNow { id: id.into(), pid: None, pid_started: None, command, plan, move_id, state, stage: "waiting", copied: 0, checked: 0, total: 0, check: None, outcome: None, error: None, ended: false }
+    }
+
+    /// The engine's progress into the run's fields: numbers only (F24: no file name in a run file).
+    fn hear(&mut self, p: &crate::relocate::run::Progress) {
+        self.stage = if p.against.is_some() {
+            "checking"
+        } else if p.finishing || p.removing {
+            "finishing"
+        } else {
+            "copying"
+        };
+        (self.copied, self.checked, self.total, self.check) = (p.copied, p.checked, p.total, p.against);
+    }
+}
+
+fn run_error_message(code: &str) -> &'static str {
+    match code {
+        "partial" => "The move began and did not finish; its journal keeps it, and finish completes it.",
+        "refused" => "The run was refused (error.state says why).",
+        "changed" => "Something the move depends on is not what the plan saw, so nothing was done or it was put back.",
+        "stopped" => "The run was stopped.",
+        "busy" => "The window or another command was working on that move.",
+        "not_found" => "The plan or the move was not found.",
+        "internal" => INTERNAL,
+        _ => "The run did not finish.",
+    }
+}
+
+/// A run's summary, from its numbers only: a run that stopped, was settled or failed says so first.
+fn run_summary(r: &RunNow) -> String {
+    use crate::format::{bytes, count};
+    let what = if r.command == "finish" { "finish" } else { "move" };
+    match r.state {
+        "waiting" => format!("The background {what} is starting."),
+        "running" => match (r.stage, r.check) {
+            ("checking", Some((done, files, at, all))) => format!("The background {what} is checking the copy against the original: {} of {} files, {} of {}.", count(done), count(files), bytes(at), bytes(all)),
+            ("finishing", _) => format!("The background {what} is finishing (this part cannot be stopped)."),
+            ("copying", _) => format!("The background {what} is copying: {} copied and {} checked of {}.", bytes(r.copied), bytes(r.checked), bytes(r.total)),
+            _ => format!("The background {what} is going on."),
+        },
+        "done" => match r.outcome {
+            Some("moved") => "The background move is done: the folder is on the other drive and its old path leads there.".into(),
+            Some("moved_back") => "The background move back is done: the folder is in its old place again.".into(),
+            Some("finished") => "The background finish is done: the folder's old path leads to the copy.".into(),
+            Some("put_back") => "The background finish put the move back: everything is where it was.".into(),
+            _ => format!("The background {what} is done."),
+        },
+        "stopped" => match r.outcome {
+            Some("not_moved" | "not_moved_back") => format!("The background {what} was stopped before anything changed for good."),
+            _ => format!("The background {what} was stopped; the journal keeps the move (finish carries on)."),
+        },
+        "interrupted" => format!("The background {what} ended from outside; moves shows whether its move finished, and finish completes one that did not."),
+        _ => match r.outcome {
+            Some("unfinished") => format!("The background {what} failed with its move unfinished; the journal keeps it, and finish completes it."),
+            _ => format!("The background {what} failed; error says why."),
+        },
+    }
+}
+
+fn run_doc(r: &RunNow) -> Vec<u8> {
+    use core::J;
+    let check = r.check.map_or(J::Null, |(d, f, a, b)| J::obj(vec![("files_done", J::from(d)), ("files", J::from(f)), ("bytes_done", J::from(a)), ("bytes", J::from(b))]));
+    let result = J::result(
+        run_summary(r),
+        vec![
+            ("state", J::from(r.state)),
+            ("run", J::obj(vec![("id", J::from(r.id.as_str())), ("pid", J::from(r.pid)), ("pid_started", r.pid_started.map_or(J::Null, J::Int)), ("command", J::from(r.command)), ("plan", J::from(r.plan.clone())), ("move_id", J::from(r.move_id.clone()))])),
+            ("progress", J::obj(vec![("stage", J::from(r.stage)), ("copied_bytes", J::from(r.copied)), ("checked_bytes", J::from(r.checked)), ("total_bytes", J::from(r.total)), ("check", check)])),
+            ("outcome", J::from(r.outcome)),
+        ],
+    );
+    let error = r.error.map(|(code, state)| Failure { state, ..Failure::new(code, run_error_message(code)) });
+    core::render(&APP, guard::elevation(), Some("start"), Some(&result), error.as_ref()).into_bytes()
+}
+
+fn rebuild_run(v: &Value, cfg: &crate::cli_runs::Config) -> Option<RunNow> {
+    let r = v.get("result")?;
+    let state = cfg.state(r.get("state")?.as_str()?)?.word();
+    let run = r.get("run")?;
+    let id = run.get("id")?.as_str().filter(|s| crate::cli_runs::is_id(s))?.to_string();
+    let pid = run.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
+    let pid_started = run.get("pid_started").and_then(Value::as_i64);
+    let command = ["apply", "finish"].into_iter().find(|c| run.get("command").and_then(Value::as_str) == Some(*c))?;
+    let plan = match run.get("plan") {
+        None | Some(Value::Null) => None,
+        Some(p) => Some(p.as_str().filter(|s| is_plan_id(s))?.to_string()),
+    };
+    let move_id = match run.get("move_id") {
+        None | Some(Value::Null) => None,
+        Some(m) => Some(m.as_str().filter(|s| is_move_id(s))?.to_string()),
+    };
+    let p = r.get("progress")?;
+    let n = |k: &str| p.get(k).and_then(Value::as_u64);
+    let stage = STAGES.into_iter().find(|w| p.get("stage").and_then(Value::as_str) == Some(*w))?;
+    let check = match p.get("check") {
+        None | Some(Value::Null) => None,
+        Some(c) => {
+            let g = |k: &str| c.get(k).and_then(Value::as_u64);
+            Some((g("files_done")?, g("files")?, g("bytes_done")?, g("bytes")?))
+        }
+    };
+    if p.get("current").is_some() {
+        return None;
+    }
+    let outcome = match r.get("outcome") {
+        None | Some(Value::Null) => None,
+        Some(o) => Some(MOVE_OUTCOMES.iter().copied().find(|w| o.as_str() == Some(*w))?),
+    };
+    let error = match v.get("error") {
+        None => None,
+        Some(e) => {
+            let code = RUN_ERRORS.into_iter().find(|c| e.get("code").and_then(Value::as_str) == Some(*c))?;
+            let state = e.get("state").and_then(Value::as_str).filter(|s| crate::cli_runs::word_ok(s)).and_then(|s| core::declared_state(&APP, s));
+            Some((code, state))
+        }
+    };
+    Some(RunNow { id, pid, pid_started, command, plan, move_id, state, stage, copied: n("copied_bytes")?, checked: n("checked_bytes")?, total: n("total_bytes")?, check, outcome, error, ended: false })
+}
+
+/// VibeSpace's sentence for a refusal of the run module, by its state word (the module's own
+/// sentence stands for a word not listed here).
+fn run_refusal_message(state: &str) -> Option<&'static str> {
+    Some(match state {
+        "cap" => "As many background runs as VibeSpace allows are going on already (error.items names them).",
+        "running" => "That background run is still going on.",
+        "gone" => "That background run's process has ended without finishing its run file.",
+        "not_run_file" => "That is not a VibeSpace run file.",
+        "link" => "VibeSpace's runs folder leads elsewhere through a link, which background runs never follow.",
+        "not_prepared" => "The background run takes over only a run file that start prepared.",
+        "slot_broken" => "A slot file in VibeSpace's runs folder is not one it made, so nothing was started.",
+        "lock_broken" => "The background run's lock file is not one VibeSpace made, so nothing was done.",
+        "not_begun" => "The background run did not begin in time.",
+        "ended_at_start" => "The background run ended before it began.",
+        "place_refused" => "The background run's file may not go there, so nothing was started.",
+        "live_run" => "That run file belongs to a background run that is still going on.",
+        _ => return None,
+    })
+}
+
+/// What the run module needs from VibeSpace: its error (core's `Failure`), core's input reader for
+/// a run file, the output rule for the file a copy writes, waits, the copy itself.
+struct RunHost<'a, 'c> {
+    s: &'a Services,
+    call: &'a Call<'c>,
+}
+
+impl crate::cli_runs::Host for RunHost<'_, '_> {
+    type Err = Failure;
+    fn refuse(&self, r: crate::cli_runs::Refusal) -> Failure {
+        let message = r.state.as_deref().and_then(run_refusal_message).unwrap_or(r.message);
+        let mut f = Failure::new(r.code, message);
+        f.state = r.state.as_deref().and_then(|s| core::declared_state(&APP, s));
+        if let Some(p) = r.path {
+            f = f.with_path(&p);
+        }
+        f.items = r.items.into_iter().map(core::J::from).collect();
+        f.detail = r.detail;
+        f
+    }
+    fn read(&self, path: &Path, cap: u64, _what: &'static str) -> Result<Vec<u8>, Failure> {
+        self.call.read_input("run", path.as_os_str(), cap)
+    }
+    fn check_output(&self, path: &Path) -> Result<(), Failure> {
+        let cfg = runs_config(&self.s.local_data);
+        let in_runs = path.parent() == Some(cfg.dir.as_path()) && path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).is_some_and(crate::cli_runs::is_id);
+        if in_runs {
+            return Ok(());
+        }
+        let refuse = |r: Refusal| Failure::refused("The background run's file may not go there.", r.word()).with_path(path);
+        let c = guard::check_path(path, &self.call.world.cwd, self.s).map_err(refuse)?;
+        guard::check_output(&c, &[".json"], true, &self.call.world.protected, &*self.s.probe).map_err(refuse)
+    }
+    fn pause(&self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    fn spawn(&self, args: &[OsString], dir: &Path) -> Result<crate::cli_runs::Process, String> {
+        (self.s.spawn)(args, dir)
+    }
+    fn alive(&self, pid: u32, started: Option<i64>) -> bool {
+        (self.s.alive)(pid, started)
+    }
+}
+
+/// The panic hook's last step (`App.on_panic`): a background run's file says failed, never running
+/// for ever.
+fn panic_marks_run(_at: Option<&str>) {
+    if crate::cli_runs::live().is_some()
+        && let Some(doc) = PANIC_DOC.lock().ok().and_then(|g| g.clone())
+    {
+        crate::cli_runs::panic_mark(&doc);
+    }
+}
+
+/// Core refused the background copy's line before its body ran (`App.on_refused`): the `start`
+/// waiting for it hears so.
+fn copy_refused(args: &[OsString], f: &Failure, _doc: &str) {
+    let Some(local) = LOCAL_DATA.get() else { return };
+    let Some(c) = args.get(1..).and_then(crate::cli_runs::child) else { return };
+    let mut r = crate::cli_runs::Refusal::new(f.code, "The background run did not begin.");
+    if let Some(s) = f.state {
+        r = r.state(s);
+    }
+    crate::cli_runs::refuse_start(&runs_config(local), &c.id, &r);
+}
+
+fn run_save(file: &Path, r: &RunNow) {
+    let _ = crate::cli_runs::save(file, &run_doc(r));
+    let failed = RunNow { state: "failed", stage: "ended", error: Some(("internal", None)), ..r.clone() };
+    if let Ok(mut g) = PANIC_DOC.lock() {
+        *g = Some(run_doc(&failed));
+    }
+}
+
+/// The local time now as `YYYYMMDD-HHMMSS` (a run id's start).
+fn stamp_now() -> String {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: plain data, filled by the call.
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: an out-pointer to a SYSTEMTIME.
+    unsafe { GetLocalTime(&mut t) };
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+fn lock_run(m: &Mutex<RunNow>) -> std::sync::MutexGuard<'_, RunNow> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a background copy will do, checked as apply or finish checks it before anything changes
+/// (the copy asks again): its command, plan and move.
+#[allow(clippy::result_large_err)] // core's Failure, handed straight on
+fn background_of(m: &MoveLine, s: &Services) -> Result<(&'static str, Option<String>, Option<String>), Failure> {
+    match m {
+        MoveLine::Apply { plan, .. } => {
+            let plans = move_plans(s, false).map_err(|f| f.with_value(std::ffi::OsStr::new(plan)))?;
+            let p = read_move_plan(&plans, plan)?;
+            Ok(("apply", Some(plan.clone()), p.move_id))
+        }
+        MoveLine::Finish { id, .. } => {
+            let rec = record_of(s, id)?;
+            if crate::relocate::run::fix_of(&rec).is_none() {
+                return Err(Failure::refused("That move finished: there is nothing to finish (plan move-back moves it back).", "moved"));
+            }
+            Ok(("finish", None, Some(id.clone())))
+        }
+        _ => Err(Failure::new("internal", INTERNAL)),
+    }
+}
+
+/// `start apply <plan id>` / `start finish <move id>`: checked as the command checks it, then a
+/// detached copy started (`cli_runs::start`) with the command's own line. Answers at once.
+fn start_move(m: &MoveLine, call: &Call, s: &Services) -> Outcome<Res> {
+    use core::J;
+    let (command, plan, move_id) = match background_of(m, s) {
+        Ok(x) => x,
+        Err(f) => return Outcome::fail(f),
+    };
+    let cfg = runs_config(&s.local_data);
+    let host = RunHost { s, call };
+    let place = call.file("--out").map(|f| f.path.as_path().to_path_buf());
+    let first = |id: &str, _: &Path| run_doc(&RunNow::new(id, command, plan.clone(), move_id.clone(), "waiting"));
+    let line = core::command_line(call.parsed(), &call.world.cwd);
+    let args = |_: &str, _: &Path| line.clone();
+    match crate::cli_runs::start(&cfg, &host, crate::cli_runs::Detach { place: place.as_deref().map(|f| (f, call.overwrite)), stamp: stamp_now(), first: &first, args: &args }) {
+        Ok(st) => {
+            let run = J::obj(vec![
+                ("id", J::from(st.id.as_str())),
+                ("file", path_j(&st.file)),
+                ("pid", J::from(st.pid)),
+                ("pid_started", st.pid_started.map_or(J::Null, J::Int)),
+                ("command", J::from(command)),
+                ("plan", J::from(plan.clone())),
+                ("move_id", J::from(move_id.clone())),
+            ]);
+            Outcome::ok(Res::J(J::result(format!("A background {command} has started as run {}.", st.id), vec![("run", run)])))
+        }
+        Err(f) => Outcome::fail(f),
+    }
+}
+
+/// The background copy: `_detached <id> <file> apply <plan id> ...` or `... finish <move id> ...`.
+/// It takes over only the file `start` prepared, holds a slot and the run's lock, then runs the
+/// command with progress in its run file and the brakes worked by stop requests: a stop cancels the
+/// move while files are copied, stops the check while it can be stopped, and otherwise waits for
+/// the next point one is (past the last one the move finishes). Its stdout is nobody's: the run
+/// file is its answer.
+fn detached(m: &MoveLine, call: &Call, s: &Services) -> Outcome<Res> {
+    let p = call.parsed();
+    let bad = || Outcome::fail(core::usage(&APP, None, "The background run was started with arguments it cannot read.", None).into());
+    let Some(id) = p.via_args.first().and_then(|a| a.to_str()).filter(|a| crate::cli_runs::is_id(a)).map(String::from) else { return bad() };
+    let Some(file) = p.via_args.get(1).map(PathBuf::from) else { return bad() };
+    let cfg = runs_config(&s.local_data);
+    let c = crate::cli_runs::Child { id: id.clone(), file: file.clone(), command: p.name().to_string(), rest: p.args.clone() };
+    let (command, plan, move_id) = match background_of(m, s) {
+        Ok(x) => x,
+        Err(f) => {
+            let mut r = crate::cli_runs::Refusal::new(f.code, "The background run did not begin.");
+            if let Some(st) = f.state {
+                r = r.state(st);
+            }
+            crate::cli_runs::refuse_start(&cfg, &id, &r);
+            return Outcome::fail(f);
+        }
+    };
+    let host = RunHost { s, call };
+    let taken = match crate::cli_runs::take_over(&cfg, &host, &c, false) {
+        Ok(t) => t,
+        Err(f) => return Outcome::fail(f),
+    };
+    let mut first = RunNow::new(&id, command, plan, move_id, "running");
+    // SAFETY: a plain query of this process's id.
+    first.pid = Some(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() });
+    first.pid_started = crate::cli_runs::own_start();
+    let now = Arc::new(Mutex::new(first));
+    run_save(&file, &lock_run(&now));
+    let max = match m {
+        MoveLine::Apply { max, .. } | MoveLine::Finish { max, .. } => *max,
+        _ => MOVE_BACKGROUND_MAX,
+    };
+    let brakes = Brakes::new(Instant::now() + max, command == "apply", Some(RunWatch { cfg: cfg.clone(), id: id.clone(), file: file.clone(), now: now.clone() }));
+    let tell = |pr: &crate::relocate::run::Progress| lock_run(&now).hear(pr);
+    let learned = |mid: &str| lock_run(&now).move_id = Some(mid.to_string());
+    let out = match m {
+        MoveLine::Apply { plan, .. } => apply_move(plan, s, &brakes, &tell, &learned),
+        MoveLine::Finish { id: mid, .. } => finish_move(mid, s, &brakes, &tell),
+        _ => Outcome::fail(Failure::new("internal", INTERNAL)),
+    };
+    let asked = brakes.why() == Some("stopped");
+    drop(brakes);
+    let result = out.result.as_ref().map(|r| serde_json::to_value(r).unwrap_or_default());
+    let outcome = result.as_ref().and_then(|r| r.get("outcome")).and_then(Value::as_str).and_then(|o| MOVE_OUTCOMES.iter().copied().find(|w| *w == o));
+    let mid = result.as_ref().and_then(|r| r.get("move_id")).and_then(Value::as_str).filter(|m| is_move_id(m)).map(String::from);
+    let error = out.error.as_ref().map(|e| (RUN_ERRORS.into_iter().find(|c| *c == e.code).unwrap_or("io"), e.state));
+    let state = match &out.error {
+        None => crate::cli_runs::RunState::Done,
+        Some(e) if e.code == "stopped" || asked => crate::cli_runs::RunState::Stopped,
+        Some(_) => crate::cli_runs::RunState::Failed,
+    };
+    {
+        let mut g = lock_run(&now);
+        g.outcome = outcome;
+        if mid.is_some() {
+            g.move_id = mid;
+        }
+        g.error = error;
+        g.state = state.word();
+        g.stage = "ended";
+        g.ended = true;
+        run_save(&file, &g);
+    }
+    crate::cli_runs::finish(&cfg, &id, state);
+    drop(taken);
+    out
+}
+
+/// A dead copy's run settled (F22, `cli_runs::settle`): the file rewritten `interrupted`; its move is
+/// where the window's journal says (moves lists it, finish completes it).
+fn settle_dead(cfg: &crate::cli_runs::Config, host: &RunHost, id: &str) -> Option<crate::cli_runs::Settle> {
+    let rewrite = |rf: &crate::cli_runs::RunFile| -> crate::cli_runs::Settled {
+        let mut r = rebuild_run(&rf.doc, cfg).filter(|r| r.id == id)?;
+        r.state = "interrupted";
+        r.stage = "ended";
+        r.error = Some(("partial", Some("interrupted")));
+        Some((crate::cli_runs::RunState::Other("interrupted"), run_doc(&r)))
+    };
+    crate::cli_runs::settle(cfg, host, id, &rewrite).ok()
+}
+
+fn run_j(r: &RunNow, file: &Path) -> core::J {
+    use core::J;
+    J::obj(vec![("id", J::from(r.id.as_str())), ("file", path_j(file)), ("pid", J::from(r.pid)), ("pid_started", r.pid_started.map_or(J::Null, J::Int)), ("command", J::from(r.command)), ("plan", J::from(r.plan.clone())), ("move_id", J::from(r.move_id.clone()))])
+}
+
+fn progress_j(r: &RunNow) -> core::J {
+    use core::J;
+    let check = r.check.map_or(J::Null, |(d, f, a, b)| J::obj(vec![("files_done", J::from(d)), ("files", J::from(f)), ("bytes_done", J::from(a)), ("bytes", J::from(b))]));
+    J::obj(vec![("stage", J::from(r.stage)), ("copied_bytes", J::from(r.copied)), ("checked_bytes", J::from(r.checked)), ("total_bytes", J::from(r.total)), ("check", check)])
+}
+
+/// `status <run id or file>`: the run file rebuilt from typed fields, its summary made again from
+/// its numbers. A going run whose copy is gone is settled first.
+fn status_move(arg: &std::ffi::OsStr, call: &Call, s: &Services) -> Outcome<Res> {
+    use core::J;
+    let cfg = runs_config(&s.local_data);
+    let host = RunHost { s, call };
+    #[allow(clippy::result_large_err)] // core's Failure, handed straight on
+    let r = (|| -> Result<J, Failure> {
+        let mut st = crate::cli_runs::status(&cfg, &host, arg)?;
+        let mut settled = false;
+        if st.stale()
+            && st.run.pid.is_some()
+            && let crate::cli_runs::Source::Id(id) = &st.source
+            && matches!(settle_dead(&cfg, &host, id), Some(crate::cli_runs::Settle::Rewritten(_)))
+        {
+            settled = true;
+            st = crate::cli_runs::status(&cfg, &host, arg)?;
+        }
+        let r = rebuild_run(&st.run.doc, &cfg).ok_or_else(|| Failure::refused("That is not a VibeSpace run file.", "not_run_file").with_path(&st.file))?;
+        let mut v = vec![("state", J::from(r.state)), ("stale", J::Bool(st.stale())), ("quiet_ms", J::from(st.run.quiet_ms())), ("settled", J::Bool(settled)), ("run", run_j(&r, &st.file)), ("progress", progress_j(&r)), ("outcome", J::from(r.outcome))];
+        if let Some((code, state)) = r.error {
+            v.push(("error", J::obj(vec![("code", J::from(code)), ("message", J::from(run_error_message(code))), ("state", J::from(state))])));
+        }
+        if st.source == crate::cli_runs::Source::File {
+            v.push(("source", J::from("file")));
+        }
+        Ok(J::result(run_summary(&r), v))
+    })();
+    match r {
+        Ok(j) => Outcome::ok(Res::J(j)),
+        Err(f) => Outcome::fail(f),
+    }
+}
+
+/// `stop <run id>`: the run asked to stop (worked from the id alone); one that has ended answers its
+/// state. One that does not answer within 10 seconds is left running (busy, not_finished).
+fn stop_move(id: &str, call: &Call, s: &Services) -> Outcome<Res> {
+    use core::J;
+    let cfg = runs_config(&s.local_data);
+    let host = RunHost { s, call };
+    let state = match crate::cli_runs::stop(&cfg, &host, id) {
+        Ok(crate::cli_runs::Asked::Answer(st)) => st,
+        Ok(crate::cli_runs::Asked::Ended(st)) => st.word().to_string(),
+        Ok(crate::cli_runs::Asked::NoAnswer { .. }) => return Outcome::fail(Failure::new("busy", "The run was asked to stop and has not answered within 10 seconds: it stops at the next point it can, or finishes.").with_state("not_finished")),
+        Err(f) if f.state == Some("gone") => match settle_dead(&cfg, &host, id) {
+            Some(crate::cli_runs::Settle::Rewritten(st) | crate::cli_runs::Settle::Ended(st)) => st.word().to_string(),
+            _ => return Outcome::fail(f),
+        },
+        Err(f) => return Outcome::fail(f),
+    };
+    let move_id = crate::cli_runs::status(&cfg, &host, std::ffi::OsStr::new(id)).ok().and_then(|st| rebuild_run(&st.run.doc, &cfg)).and_then(|r| r.move_id);
+    let state = cfg.state(&state).map_or("failed", |st| st.word());
+    Outcome::ok(Res::J(J::result(format!("The background run ended {state}."), vec![("id", J::from(id)), ("state", J::from(state)), ("move_id", J::from(move_id))])))
+}
+
+/// `runs`: the run files in the runs folder, newest first, each rebuilt; a going run whose copy is
+/// gone is settled as it is listed. A runs folder that cannot be held as itself is refused.
+fn runs_move(limit: usize, call: &Call, s: &Services) -> Outcome<Res> {
+    use core::J;
+    let cfg = runs_config(&s.local_data);
+    let host = RunHost { s, call };
+    let listing = crate::cli_runs::list_checked(&cfg, &host, limit, |id, file, run, held| {
+        let rewritten = run.stale(held) && run.pid.is_some() && matches!(settle_dead(&cfg, &host, id), Some(crate::cli_runs::Settle::Rewritten(_)));
+        let run = if rewritten { crate::cli_runs::read_run(&cfg, &host, file).ok()? } else { run };
+        let stale = run.stale(crate::cli_runs::held(&cfg, id));
+        let r = rebuild_run(&run.doc, &cfg).filter(|r| r.id == id)?;
+        Some(J::obj(vec![
+            ("id", J::from(id)),
+            ("file", path_j(file)),
+            ("state", J::from(r.state)),
+            ("stale", J::Bool(stale)),
+            ("quiet_ms", J::from(run.quiet_ms())),
+            ("command", J::from(r.command)),
+            ("plan", J::from(r.plan.clone())),
+            ("move_id", J::from(r.move_id.clone())),
+            ("progress", progress_j(&r)),
+            ("outcome", J::from(r.outcome)),
+            ("summary", J::from(run_summary(&r))),
+        ]))
+    });
+    match listing {
+        Ok(l) => {
+            let going = l.rows.iter().filter(|r| matches!(r.get("state").and_then(J::as_str), Some("waiting" | "running")) && r.get("stale") == Some(&J::Bool(false))).count();
+            Outcome::ok(Res::J(core::runs_result(&APP, l.total, l.skipped, going, l.more, l.rows)))
+        }
+        Err(f) => Outcome::fail(f),
+    }
+}
+
+/// A move command: refused in a dev-hooks build without its dev home (it would work in the real
+/// profile's folders); the run commands then answer; the others refused from an elevated shell (the
+/// window moves with the person's own rights and has no administrator route for a move; a plan or a
+/// journal in VibeSpace's own folder can be written by any program of the account) and with
+/// VibeSpace's own folder off this PC; then the command, in the foreground, as start, or as the
+/// background copy.
+fn moving(m: MoveLine, call: &Call, s: &Services, journal_off_pc: bool) -> Outcome<Res> {
+    if s.dev_home_missing {
+        return Outcome::fail(Failure::refused("This is a test build started without its dev home, so it does not move anything or keep runs.", "dev_home"));
+    }
+    if journal_off_pc {
+        return Outcome::fail(Failure::refused("VibeSpace's own folder is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", PROFILE_OFF_PC));
+    }
+    match &m {
+        MoveLine::Status(arg) => return status_move(arg, call, s),
+        MoveLine::Stop(id) => return stop_move(id, call, s),
+        MoveLine::Runs(limit) => return runs_move(*limit, call, s),
+        _ => {}
+    }
+    if s.elevated != Some(false) {
+        return Outcome::fail(Failure::refused("Moves run from an ordinary shell only: the window moves folders with the person's own rights, and this shell is elevated (or its rights cannot be read).", "elevated"));
+    }
+    match call.parsed().started_by() {
+        Some("start") => return start_move(&m, call, s),
+        Some(CHILD) => return detached(&m, call, s),
+        _ => {}
+    }
+    match m {
+        MoveLine::PlanMove { folder, to, max } => plan_move(&folder, &to, max, s),
+        MoveLine::PlanBack { id, max } => plan_back(&id, max, s),
+        MoveLine::Apply { plan, max } => {
+            let b = Brakes::new(Instant::now() + max, true, None);
+            apply_move(&plan, s, &b, &|_| {}, &|_| {})
+        }
+        MoveLine::Finish { id, max } => {
+            let b = Brakes::new(Instant::now() + max, false, None);
+            finish_move(&id, s, &b, &|_| {})
+        }
+        MoveLine::Forget { id } => forget_move(&id, s),
+        MoveLine::Status(_) | MoveLine::Stop(_) | MoveLine::Runs(_) => Outcome::fail(Failure::new("internal", INTERNAL)),
+    }
+}
+
+/// The engine's disk for the move commands: the real disk; in a dev-hooks build with
+/// VIBESPACE_DEV_DRIVES=<folder>|<folder>, both inside the dev home, the engine's own fake drives
+/// (`relocate::fs::Faulty`, the seam the engine's tests move through): those two folders act as two
+/// fixed NTFS drives, so a live check can move between scratch folders on one disk. Never in a
+/// shipped build.
+fn relocate_disk(home: Option<&Path>) -> Arc<dyn crate::relocate::fs::Fs> {
+    #[cfg(feature = "dev-hooks")]
+    if let (Some(home), Some(v)) = (home, std::env::var_os("VIBESPACE_DEV_DRIVES"))
+        && let Some((a, b)) = v.to_str().and_then(|v| v.split_once('|'))
+    {
+        let (a, b) = (crate::scan::normalize(Path::new(a)), crate::scan::normalize(Path::new(b)));
+        let home = crate::scan::normalize(home);
+        if crate::relocate::within(&a, &home) && crate::relocate::within(&b, &home) && !crate::relocate::within(&a, &b) && !crate::relocate::within(&b, &a) {
+            let vol = |root: &str| crate::relocate::win::Volume { root: root.into(), kind: 3, fs: "NTFS".into(), flags: 0x80, free: 1 << 40, cluster: 4096, usb: Some(false) };
+            let f = crate::relocate::fs::Faulty::new();
+            f.drive(&a, vol("A:\\"), 0xA1);
+            f.drive(&b, vol("B:\\"), 0xB2);
+            return f;
+        }
+    }
+    let _ = home;
+    Arc::new(crate::relocate::fs::Real)
 }
