@@ -129,7 +129,7 @@ A real run, trimmed where it says `...`:
 > VibeSpace-cli.exe scan C:\Projects\VibeSpace\src --depth 1 --top 2 --files 1 --types 1
 {
   "app": "vibespace",
-  "version": "0.1.0-preview",
+  "version": "0.2.0-preview",
   "contract": 2,
   "elevated": false,
   "command": "scan",
@@ -206,7 +206,7 @@ Kenneth Johansen" (right-click › Properties › Digital Signatures). Compare t
 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\VibeSpace_0.1.0-preview_x64-setup.exe
+Get-FileHash .\VibeSpace_0.2.0-preview_x64-setup.exe
 ```
 
 ## Building from source
