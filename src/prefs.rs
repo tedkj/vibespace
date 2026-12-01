@@ -10,7 +10,7 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 thread_local! {
@@ -49,7 +49,16 @@ pub struct Store<T> {
     /// A garbled file was set aside and this window's prefs written in its place, and nobody
     /// has told the user yet.
     garbled_new: Arc<AtomicBool>,
+    /// Stopped (`stop`: the exit gave up waiting): `flush` writes nothing more and moves no
+    /// garbled file aside; only a write already inside `write_atomic` can still land (whole or not
+    /// at all), and `settle` waits for it.
+    stopped: Arc<AtomicBool>,
+    /// Writes that landed (`write_file`), for the tests' exact counts.
+    written: Arc<AtomicUsize>,
 }
+
+/// How long the exit waits for the last prefs writes (`Store::finish`, `controller::close_prefs`).
+pub const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl<T> Clone for Store<T> {
     fn clone(&self) -> Self {
@@ -61,6 +70,8 @@ impl<T> Clone for Store<T> {
             broken: self.broken.clone(),
             aside: self.aside.clone(),
             garbled_new: self.garbled_new.clone(),
+            stopped: self.stopped.clone(),
+            written: self.written.clone(),
         }
     }
 }
@@ -120,6 +131,8 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + Send + 'static> Store<T
             broken: Default::default(),
             aside: Default::default(),
             garbled_new: Default::default(),
+            stopped: Default::default(),
+            written: Default::default(),
         }
     }
 
@@ -163,6 +176,67 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + Send + 'static> Store<T
         self.flush();
     }
 
+    /// One change of this window's, queued for the next `flush` (the prefs writer's): no disk, so
+    /// the window's thread may call it.
+    pub fn queue(&self, f: Change<T>) {
+        lock(&self.changes).push(f);
+    }
+
+    /// From now on nothing is written and no garbled file is moved aside: `flush` checks before
+    /// and after taking the store's write, before a garbled file's move aside and right before
+    /// writing, so after this only a write already inside `write_atomic` can still land (whole or
+    /// not at all; `settle` waits for it). What is queued is lost, as when the process ends.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether `stop` was called.
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// Writes that landed so far.
+    pub fn writes(&self) -> usize {
+        self.written.load(Ordering::SeqCst)
+    }
+
+    /// The store's one route to `write_atomic`: a landed write is counted where it happens.
+    fn write_file(&self, body: &[u8]) -> std::io::Result<()> {
+        write_atomic(&self.path, body)?;
+        self.written.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Waits until no write is under way (at most `limit`): true when it got the store's write.
+    pub fn settle(&self, limit: std::time::Duration) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            match self.write.try_lock() {
+                Ok(_) | Err(std::sync::TryLockError::Poisoned(_)) => return true,
+                Err(std::sync::TryLockError::WouldBlock) if start.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(std::sync::TryLockError::WouldBlock) => return false,
+            }
+        }
+    }
+
+    /// At exit: what is queued goes onto the file as it is now (`flush`), on a thread of its own,
+    /// waited for at most `limit`: a prefs file on a share that stopped answering never holds the
+    /// exit for good. True when it ended in time; on a give-up the store is stopped (`stop`), so
+    /// nothing is written after it.
+    pub fn finish(&self, limit: std::time::Duration) -> bool {
+        let me = self.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            me.flush();
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(limit).is_err() {
+            self.stop();
+            return false;
+        }
+        true
+    }
+
     /// Write the unwritten changes: read the file afresh, put every change onto it in order,
     /// write the result, and only then forget the changes. While the file cannot be read nothing
     /// is written and the changes wait for the next write (one still waiting at exit is lost:
@@ -170,7 +244,14 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + Send + 'static> Store<T
     /// first (never written over), and a garbled or missing one is replaced by this window's
     /// own prefs with the changes.
     pub fn flush(&self) {
+        // Stopped (the exit gave up): nothing more lands, before and after waiting for the write.
+        if self.stopped() {
+            return;
+        }
         let _w = lock(&self.write);
+        if self.stopped() {
+            return;
+        }
         let n = lock(&self.changes).len();
         if n == 0 {
             return;
@@ -179,6 +260,8 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + Send + 'static> Store<T
             Ok(b) => match serde_json::from_slice::<T>(&b) {
                 Ok(v) => Some(v),
                 // Garbled: set aside (replacing an older copy), never written over.
+                // A stopped store moves nothing aside either (the exit gave up meanwhile).
+                Err(_) if self.stopped() => None,
                 Err(_) if std::fs::rename(&self.path, broken_path(&self.path)).is_ok() => {
                     self.aside.store(true, Ordering::SeqCst);
                     Some(lock(&self.own).clone())
@@ -193,7 +276,10 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + Send + 'static> Store<T
         for f in &todo {
             f(&mut v);
         }
-        let ok = serde_json::to_vec_pretty(&v).map(|b| write_atomic(&self.path, &b).is_ok()).unwrap_or(false);
+        if self.stopped() {
+            return;
+        }
+        let ok = serde_json::to_vec_pretty(&v).map(|b| self.write_file(&b).is_ok()).unwrap_or(false);
         if ok {
             lock(&self.changes).drain(..n);
             *lock(&self.own) = v;

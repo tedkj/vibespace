@@ -210,7 +210,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let ran = ui.run();
     app.close_prefs(); // the changes of the last moments, still on their way to disk
     APP.with(|a| *a.borrow_mut() = None);
-    prefs.flush();
+    // Anything still unwritten: two seconds at most, then nothing more (a prefs file on a share
+    // that stopped answering never holds the exit for good).
+    prefs.finish(vibespace::prefs::EXIT_WAIT);
     ran
 }
 

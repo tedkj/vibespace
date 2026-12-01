@@ -124,8 +124,8 @@ enum Msg {
     ShellDone(Result<(), String>),
     /// The CSV written (and what it left out, in words), or why not.
     Saved(Result<(PathBuf, String), String>),
-    /// The prefs thread wrote a change.
-    PrefsSaved,
+    /// The prefs writer handled this many wakes (one write for the burst).
+    PrefsSaved(usize),
     /// A move's plan, for its seq (a move back's: with the record it was worked out from).
     MovePlanned { seq: u64, plan: Box<crate::relocate::Plan>, record: Option<Box<crate::relocate::journal::Record>> },
     MoveProgress { seq: u64, p: crate::relocate::run::Progress },
@@ -266,9 +266,10 @@ pub struct App {
     toast_rows: Rc<VecModel<ToastItem>>,
     check_timer: Timer,
     ticker: Timer,
-    /// The prefs thread: changes go in here; reading prefs.json is the disk too (a profile on a
-    /// share that does not answer), never the window's thread. Exit waits for it (`close_prefs`).
-    prefs_tx: RefCell<Option<Sender<PrefsChange>>>,
+    /// The prefs writer's wakes: each change is queued on the store first (`remember`); reading
+    /// prefs.json is the disk too (a profile on a share that does not answer), never the window's
+    /// thread. Exit waits for it, two seconds at most (`close_prefs`).
+    prefs_tx: RefCell<Option<Sender<()>>>,
     prefs_thread: RefCell<Option<std::thread::JoinHandle<()>>>,
     prefs_pending: std::cell::Cell<usize>,
 }
@@ -513,8 +514,8 @@ impl App {
             Msg::Journals { records, bad, busy } => self.journals_read(records, bad, busy),
             Msg::Recovered { seq, result, stuck } => self.recovered(seq, result, stuck.map(|s| *s)),
             Msg::Forgot { seq, result } => self.forgot(seq, result),
-            Msg::PrefsSaved => {
-                self.prefs_pending.set(self.prefs_pending.get().saturating_sub(1));
+            Msg::PrefsSaved(n) => {
+                self.prefs_pending.set(self.prefs_pending.get().saturating_sub(n));
                 // The file may have turned garbled while the window was open (read just now).
                 self.tell_garbled();
             }
@@ -1066,37 +1067,33 @@ impl App {
     /// newest prefs on disk (another window's changes stay). `f` sets, never toggles.
     fn remember(self: &Rc<Self>, f: impl Fn(&mut Prefs) + Send + Sync + 'static) {
         f(&mut self.st.borrow_mut().prefs);
-        let sent = self.prefs_tx.borrow().as_ref().is_some_and(|tx| tx.send(Arc::new(f)).is_ok());
-        if sent {
+        let Some(tx) = self.prefs_tx.borrow().as_ref().cloned() else { return };
+        // On the store before its wake: the writer that wakes finds it.
+        let f: PrefsChange = Arc::new(f);
+        self.store.queue(f);
+        if tx.send(()).is_ok() {
             self.prefs_pending.set(self.prefs_pending.get() + 1);
         }
     }
 
-    /// The prefs thread: the store keeps each change until it is written, and puts every
-    /// unwritten one onto the file as read right before the write (another window's changes
-    /// included), onto this window's own when the file is garbled or missing, and writes
-    /// nothing while the file cannot be read.
+    /// The prefs writer (`prefs_writer`), its wakes told back to the window (`PrefsSaved`).
     fn start_prefs(self: &Rc<Self>) {
-        let (tx, rx) = channel::<PrefsChange>();
-        let (store, send) = (self.store.clone(), self.send());
-        let h = std::thread::spawn(move || {
-            while let Ok(f) = rx.recv() {
-                store.change(f);
-                send(Msg::PrefsSaved);
-            }
-        });
+        let send = self.send();
+        let (tx, h) = prefs_writer(self.store.clone(), move |n| send(Msg::PrefsSaved(n)));
         *self.prefs_tx.borrow_mut() = Some(tx);
         *self.prefs_thread.borrow_mut() = Some(h);
     }
 
-    /// At exit (and when a test's window goes): the changes still queued go to the store first,
-    /// which writes them onto the file as it is now. A file that still cannot be read gets
-    /// nothing (the change is lost, the other instance's prefs are not).
+    /// At exit (and when a test's window goes): the writer takes every wake still waiting and
+    /// writes once, then what is still unwritten goes onto the file as it is now, all within two
+    /// seconds (`finish_prefs_of`). A file that still cannot be read gets nothing; a prefs file on
+    /// a share that stopped answering holds the exit no longer than that: the store is then
+    /// stopped, and nothing is written after (what was unwritten is lost, as when the process
+    /// ends). Only the prefs store: nothing else is stopped here.
     pub fn close_prefs(&self) {
         self.prefs_tx.borrow_mut().take();
-        if let Some(h) = self.prefs_thread.borrow_mut().take() {
-            let _ = h.join();
-        }
+        let h = self.prefs_thread.borrow_mut().take();
+        finish_prefs_of(&self.store, h, crate::prefs::EXIT_WAIT);
     }
 
     // ---------- keys ----------
@@ -1529,4 +1526,55 @@ fn entry(label: &str, icon: SharedString, shortcut: &str, danger: bool, disabled
 
 fn separator() -> MenuEntry {
     MenuEntry { label: SharedString::new(), icon: SharedString::new(), shortcut: SharedString::new(), danger: false, separator: true, disabled: true }
+}
+
+/// The thread that saves prefs changes, in order: `remember` queues each change on the store
+/// (`Store::queue`: no disk) and wakes this thread once per change. It takes every wake already
+/// waiting and writes ONCE for the burst (`Store::flush`: every queued change put onto the file
+/// as read right before the write, another window's changes included, in order, so the last value
+/// of each setting wins; onto this window's own when the file is garbled or missing; nothing while
+/// the file cannot be read), then tells `saved` how many wakes it took. Reading prefs.json is the
+/// disk too: never on the window's thread. Once the store is stopped (the exit gave up) it writes
+/// nothing more and ends.
+pub fn prefs_writer(store: prefs::Store<Prefs>, saved: impl Fn(usize) + Send + 'static) -> (Sender<()>, std::thread::JoinHandle<()>) {
+    let (tx, rx) = channel::<()>();
+    let h = std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            let mut woken = 1;
+            while rx.try_recv().is_ok() {
+                woken += 1;
+            }
+            store.flush();
+            saved(woken);
+            if store.stopped() {
+                break;
+            }
+        }
+    });
+    (tx, h)
+}
+
+/// At exit: with the writer's wakes closed (its sender dropped), wait for the writer to take what
+/// is left and end, then write what is still unwritten (`Store::finish`), all within `limit`
+/// together. On a give-up the prefs store is stopped (`Store::stop`): after this returns, the only
+/// write that can still land is one already inside `write_atomic` (a caller that removes the folder
+/// waits with `Store::settle` first). A writer still going is left to end by itself.
+pub fn finish_prefs_of(store: &prefs::Store<Prefs>, writer: Option<std::thread::JoinHandle<()>>, limit: Duration) {
+    let start = std::time::Instant::now();
+    if let Some(h) = writer {
+        while !h.is_finished() && start.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !h.is_finished() {
+            store.stop();
+            return;
+        }
+        let _ = h.join();
+    }
+    let left = limit.saturating_sub(start.elapsed());
+    if left.is_zero() {
+        store.stop();
+        return;
+    }
+    store.finish(left);
 }
