@@ -375,7 +375,7 @@ pub fn rename_if(from: &Path, to: &Path, is: &dyn Fn(&Item) -> bool) -> io::Resu
     let mut buf = vec![0u64; size.div_ceil(8)];
     unsafe {
         let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
-        (*info).Anonymous.ReplaceIfExists = false;
+        (*info).Anonymous.ReplaceIfExists = 0;
         (*info).RootDirectory = std::ptr::null_mut();
         (*info).FileNameLength = (name.len() * 2) as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(), (info as *mut u8).add(head) as *mut u16, name.len());
@@ -604,7 +604,7 @@ pub fn remove_tree_if(path: &Path, is: &dyn Fn(&Item) -> bool) -> io::Result<boo
             SetFileInformationByHandle(h.0, FileBasicInfo, (&b as *const FILE_BASIC_INFO).cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32)
         };
         let cleared = it.attrs & 1 != 0 && set(it.attrs & !1) != 0;
-        let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         if SetFileInformationByHandle(h.0, FileDispositionInfo, (&d as *const FILE_DISPOSITION_INFO).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) == 0 {
             let e = io::Error::last_os_error();
             // The folder stays: so does its read-only mark (A4, as `remove_dir` puts it back).
