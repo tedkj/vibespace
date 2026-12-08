@@ -146,7 +146,7 @@ A real run, trimmed where it says `...`:
 > VibeSpace-cli.exe scan C:\Projects\VibeSpace\src --depth 1 --top 2 --files 1 --types 1
 {
   "app": "vibespace",
-  "version": "0.2.2-preview",
+  "version": "0.2.3",
   "contract": 2,
   "elevated": false,
   "command": "scan",
@@ -230,7 +230,7 @@ Source Developer Ted Kenneth Johansen" (right-click › Properties › Digital S
 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\VibeSpace_0.2.2-preview_x64-setup.exe
+Get-FileHash .\VibeSpace_0.2.3_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
