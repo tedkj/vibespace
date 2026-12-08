@@ -16,10 +16,13 @@ admin rights, no nags, no ads.
   honestly.
 - **The tree, the map, the types and the largest files:** an expandable folder tree sorted by
   size, a treemap of the selected folder, totals by file type, and the 1000 largest files.
-- **Cleanup:** Move to Recycle Bin, with the total in the confirmation. Never a permanent delete.
+- **Cleanup:** Move to Recycle Bin, with the total in the confirmation. Nothing is deleted for
+  good without Windows asking you first (it asks when something is too big for the Recycle Bin).
 - **Move to another drive and leave a link:** the folder is copied, every file is checked, and a
   directory junction takes its old place. Until the move is done, either the original or a
   complete, checked copy is whole, with a journal that says how to get back. Move back undoes it.
+  The link finds the folder by its drive letter: if that drive ever gets another letter, the link
+  is broken until the drive has its old letter again.
 
 ## What it touches on your PC
 
