@@ -16,8 +16,10 @@ admin rights, no nags, no ads.
   honestly.
 - **The tree, the map, the types and the largest files:** an expandable folder tree sorted by
   size, a treemap of the selected folder, totals by file type, and the 1000 largest files.
-- **Cleanup:** Move to Recycle Bin, with the total in the confirmation. Nothing is deleted for
-  good without Windows asking you first (it asks when something is too big for the Recycle Bin).
+- **Cleanup:** Move to Recycle Bin, with the total in the confirmation. What you clean up is not
+  deleted for good without Windows asking you first (it asks when something is too big for the
+  Recycle Bin). When the bin is full, Windows makes room by deleting its oldest items for good,
+  without asking, as it always does.
 - **Move to another drive and leave a link:** the folder is copied, every file is checked, and a
   directory junction takes its old place. Until the move is done, either the original or a
   complete, checked copy is whole, with a journal that says how to get back. Move back undoes it.
