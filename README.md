@@ -33,12 +33,24 @@ Only what you act on: files you send to the Recycle Bin, and folders you move. I
 Export copies a listing as text or saves the top folders and files as CSV. The app never needs or
 asks for administrator rights.
 
+Uninstalling removes `VibeSpace.exe`, `VibeSpace-cli.exe`, the uninstaller, the licence files, the
+Start menu shortcut, the install folder (by default `%LOCALAPPDATA%\Programs\VibeSpace`) when
+nothing else is left in it, and the Installed apps entry
+(`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\VibeSpace`). It leaves your settings in
+`%APPDATA%\com.tedkj.vibespace`, and the move journals and the command line's plans and runs in
+`%LOCALAPPDATA%\com.tedkj.vibespace`. Delete those yourself to remove everything. A folder you
+moved stays where it went, with its link at the old place.
+
 ## What it connects to
 
 Nothing, unless you press About's "Check this install". That fetches the signed release list from
 getvibeware.com to compare your copy with the published release. To check the installer's code
 signature, Windows itself may fetch certificates from Windows Update and Certum (who issued the
 certificate).
+
+The check of the files' signatures stays offline, so it does not ask whether the signing
+certificate was revoked. It compares each file with the signed release list instead. An old copy
+of that list can hide that a newer version exists. It cannot make a changed file pass.
 
 ## From a script or an AI agent
 
@@ -202,21 +214,32 @@ network path too (on a server this PC already uses). Names and paths in its answ
 the disk, exactly as found (a name that ends in a dot or a space included); `summary` never quotes
 one. `VibeSpace.exe` itself still takes no options.
 
+A background run (`start`) leaves the terminal's job when the job allows it, so it keeps running
+after the terminal closes. `stop <run>` ends it. With `--out <file> --overwrite`, the old file is
+gone once the run starts.
+
+`cli_guard.rs`, `cli_core.rs` and `cli_runs.rs` in `src/` are the same files in every VibeWare app,
+byte for byte. Not every app uses every part of them.
+
 ## Download
 
 Get the installer from [Releases](https://github.com/tedkj/vibespace/releases) or
 [getvibeware.com](https://getvibeware.com). It installs for your user only, without admin rights.
-The installer, VibeSpace.exe and its uninstaller are code signed by "Open Source Developer Ted
-Kenneth Johansen" (right-click › Properties › Digital Signatures). Compare the installer's SHA-256
+The installer, VibeSpace.exe, VibeSpace-cli.exe and the uninstaller are code signed by "Open
+Source Developer Ted Kenneth Johansen" (right-click › Properties › Digital Signatures). Compare the installer's SHA-256
 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
 Get-FileHash .\VibeSpace_0.2.2-preview_x64-setup.exe
 ```
 
+Builds are not reproducible yet. The hash and the signature show that your download is the
+published file. They do not show that it was built from this source.
+
 ## Building from source
 
-You need a current stable Rust toolchain on Windows (the MSVC target).
+You need Rust on Windows (the MSVC target). `rust-toolchain.toml` pins Rust 1.99.1, and rustup
+picks it up by itself.
 
 ```sh
 cargo build --release --locked
@@ -224,6 +247,13 @@ cargo build --release --locked
 
 The app is then at `target\release\vibespace.exe`, its command line at
 `target\release\vibespace-cli.exe`.
+
+The test suites are kept out of this repository. Comments in the code that name a file under
+`tests/` refer to them. Short codes in comments, such as RAB-3, and mentions of SPEC or DECISIONS
+point to the author's own notes, which are not published.
+
+`cargo audit` reports 0 vulnerabilities, and a handful of "unmaintained" notices for crates that
+the UI toolkit (Slint) pulls in. Those have no fixed version upstream yet.
 
 ### Building the installer
 
