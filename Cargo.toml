@@ -1,6 +1,6 @@
 [package]
 name = "vibespace"
-version = "0.2.4"
+version = "0.2.5"
 description = "VibeSpace: What is eating your disk, in seconds: every folder sized, the big ones drawn to scale, cleanup to the Recycle Bin."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"
