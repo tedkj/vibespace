@@ -419,6 +419,12 @@ impl App {
 
     /// Read the journals on a thread (at start, and after every move).
     pub(super) fn read_journals(self: &Rc<Self>) {
+        // A read-only portable copy moves nothing, so it offers no unfinished move either: asking
+        // whether another window works on one takes its lock, a write into the data folder (which
+        // may lead elsewhere through a link).
+        if matches!(self.mode, crate::portable::Mode::ReadOnly { .. }) {
+            return;
+        }
         let Some(j) = self.relocate_env.journal.clone() else { return };
         self.st.borrow_mut().moving.reading += 1;
         let send = self.send();
