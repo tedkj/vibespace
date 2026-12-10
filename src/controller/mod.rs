@@ -5,7 +5,7 @@
 //!
 //! The tree lives behind an `RwLock`: the scan's builder writes in short batches, the window
 //! reads between them. A read guard is never held across a call that writes, nor nested. The
-//! Recycle Bin's worker holds one while it reads the hard-link counts of what goes (X15R2BC-2):
+//! Recycle Bin's worker holds one while it reads the hard-link counts of what goes:
 //! nothing writes to that tree meanwhile (`recycling` holds rescans back; a new scan is a new
 //! tree), and the window's reads go on beside it.
 
@@ -99,7 +99,7 @@ pub type Fetcher<A, R> = Arc<dyn Fn(&A) -> R + Send + Sync>;
 /// How often the window looks whether a running check has its answer.
 const CHECK_POLL_MS: u64 = 50;
 
-/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE, review RAB-3):
+/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE):
 /// past it the answer is `TimedOut`, whatever the site or a proxy is doing, and the thread is
 /// left to end by itself (the real fetcher's read loop stops at the same deadline, and WinHTTP's
 /// own timeouts bound each step); its late answer goes nowhere.
@@ -383,7 +383,7 @@ impl App {
 
     /// A prefs file that could not be parsed was set aside: at start (the window starts afresh),
     /// or since (once this window's prefs are written in its place): said once, in words true
-    /// at that moment (R2-SPACE-5).
+    /// at that moment.
     fn tell_garbled(self: &Rc<Self>) {
         let kept = prefs::broken_path(self.store.path());
         let name = kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -977,7 +977,7 @@ impl App {
                 }
                 if !done.cancelled {
                     // Only a root a string can spell exactly: a lossy one would never scan again
-                    // (a lone surrogate in a name; VibeRename RR-7). Such a root is not offered.
+                    // (a lone surrogate in a name; as in VibeRename). Such a root is not offered.
                     let path = self.view.borrow().tree.as_ref().and_then(|t| t.read().unwrap().root_path.to_str().map(str::to_string));
                     if let Some(p) = path {
                         self.remember(move |pr| {
@@ -1318,7 +1318,7 @@ impl App {
         let installed = true;
         std::thread::spawn(move || {
             let local = inspect(&installed);
-            // The exe updated or replaced under this one while it ran: nothing to compare (FED3).
+            // The exe updated or replaced under this one while it ran: nothing to compare.
             let rows = if local.replaced {
                 crate::check::replaced_rows(&release, &local)
             } else {
@@ -1513,7 +1513,7 @@ pub fn typed_path(p: &std::ffi::OsStr) -> Option<PathBuf> {
 /// Where the folder picker opens: the scan's folder, but only on a drive known to be local.
 /// The picker resolves its start on the UI thread before its own loop runs, so a share that
 /// does not answer (a UNC path or a mapped drive, or one whose kind is not known yet) would
-/// freeze the window ~21 s (VibeBackup BA-1); it then opens where it was last instead.
+/// freeze the window ~21 s; it then opens where it was last instead.
 fn browse_start(root: &Path, vol: &Volume) -> Option<PathBuf> {
     let local = !vol.root.is_empty() && !vol.remote && !root.as_os_str().to_string_lossy().starts_with("\\\\");
     local.then(|| root.to_path_buf())

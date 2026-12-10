@@ -1,4 +1,4 @@
-//! The moves themselves (SPEC.md §6.3 to 6.5). Every step only after the one before succeeded,
+//! The moves themselves. Every step only after the one before succeeded,
 //! the journal written before each step that changes something, and every failure handled by
 //! the same code a crash is recovered with (`put_back`, `finish`): one mechanism, so the way
 //! back is the tested way back. Nothing is removed without reading first that it is what the
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// Said when another window holds a move's lock.
 pub const BUSY: &str = "This move is being handled in another VibeSpace window";
 
-/// How a Stop during the check before the original goes begins (R-SPACE-MV3-3).
+/// How a Stop during the check before the original goes begins.
 pub const STOPPED: &str = "Stopped while checking the copy against the original";
 
 /// Where a move is, for the window.
@@ -35,11 +35,11 @@ pub struct Progress {
     pub total: u64,
     /// The file at hand, relative, as shown.
     pub file: String,
-    /// Checking the copy against the original before it goes (a whole read of both sides,
-    /// R-SPACE-MV3-3): files done, files, bytes done, bytes. It can be stopped.
+    /// Checking the copy against the original before it goes (a whole read of both sides):
+    /// files done, files, bytes done, bytes. It can be stopped.
     pub against: Option<(u64, u64, u64, u64)>,
     /// The check passed: the copy is written to the disk and the original removed. Nothing
-    /// can be stopped from here (R-SPACE-MV4-1).
+    /// can be stopped from here.
     pub removing: bool,
 }
 
@@ -210,7 +210,7 @@ fn copy_all(fs: &dyn Fs, items: &[Item], from: &Path, to: &Path, stop: &AtomicBo
 /// same change time and file id wherever both are known (a rewrite that keeps size and modified
 /// time still moves the change time; a file deleted and made again has another id). Across
 /// volumes `times` is false: FAT32 stores modified times to 2 s and exFAT to 10 ms (measured on
-/// the real D:), so there the bytes are compared instead (R-SPACE-MV3-1).
+/// the real D:), so there the bytes are compared instead.
 fn same_file(now: &Item, was: &Item, times: bool) -> bool {
     let known = |a: i64, b: i64| a == 0 || b == 0 || a == b;
     now.size == was.size && (!times || now.mtime == was.mtime) && known(now.ctime, was.ctime) && known(now.id as i64, was.id as i64)
@@ -269,11 +269,11 @@ fn listing(fs: &dyn Fs, dir: &Path, want: &[Item], exact: bool, times: bool) -> 
     Ok(w)
 }
 
-/// Before the original goes (R-SPACE-MV2, gap 7): the copy must hold what is left of the
+/// Before the original goes: the copy must hold what is left of the
 /// original aside, every file by name, kind, size and content (hashed on both sides; modified
-/// times are no evidence across volumes, R-SPACE-MV3-1). The copy may hold more: a file added
+/// times are no evidence across volumes). The copy may hold more: a file added
 /// through the link is the link in use, and a removal cut short leaves the aside part removed
-/// whatever the journal says (R-SPACE-MV3-2); removing the aside can only lose what is in it,
+/// whatever the journal says; removing the aside can only lose what is in it,
 /// and every byte of that is checked. Err: a difference (Differs) or no answer (Unknown), in
 /// words that keep both and name where the original is.
 fn copy_holds_the_original(fs: &dyn Fs, rec: &Record, w: &Watch) -> Result<(), Odd> {
@@ -300,7 +300,7 @@ fn copy_holds_the_original(fs: &dyn Fs, rec: &Record, w: &Watch) -> Result<(), O
 fn holds(fs: &dyn Fs, gone: &Path, keep: &Path, w: &Watch, (g, k): (&str, &str)) -> Result<(), Odd> {
     let walked = super::walk(fs, gone, &|| false).map_err(|e| Odd::Unknown(format!("{} could not be read: {e}", show(gone))))?;
     // What the walk sets apart (a link, a special or online-only file) cannot be compared: it
-    // would go with `gone` unchecked (R-SPACE-MV4-6).
+    // would go with `gone` unchecked.
     if let Some(n) = walked.links.iter().chain(&walked.special).next() {
         return Err(Odd::Differs(format!("{n} is in {g} and cannot be checked against {k}")));
     }
@@ -311,13 +311,13 @@ fn holds(fs: &dyn Fs, gone: &Path, keep: &Path, w: &Watch, (g, k): (&str, &str))
     listing(fs, keep, &reference, false, false).and_then(|_| same_bytes(fs, gone, keep, &reference, w))
 }
 
-/// Before the copy aside goes in a recovery's Finish of a move back (SOL-SPACE-1): the folder
+/// Before the copy aside goes in a recovery's Finish of a move back: the folder
 /// copied back, now at the old path, must hold what is left of the copy aside, every file by
 /// content (`holds`); the journal may have waited days, and a file added to or changed in the
 /// copy aside meanwhile, or gone from the folder copied back, has no other copy. Err: both are
 /// kept and named, the journal too.
 /// `folder`: where the folder copied back is now (its own name, or the old path after a crash
-/// past the rename, RS-2).
+/// past the rename).
 fn folder_holds_the_copy(fs: &dyn Fs, rec: &Record, folder: &Path) -> Result<(), String> {
     let taside = rec.target_aside();
     let both = format!("both are kept, the folder copied back at {} and the copy at {}", show(folder), show(&taside));
@@ -328,10 +328,10 @@ fn folder_holds_the_copy(fs: &dyn Fs, rec: &Record, folder: &Path) -> Result<(),
     }
 }
 
-/// Said when the move back's read of the copy aside is stopped (RS-1).
+/// Said when the move back's read of the copy aside is stopped.
 const BACK_STOPPED: &str = "Stopped while reading the copy again";
 
-/// Before a move back journals BackSwapped (RS-1): every file of the copy aside reads as the
+/// Before a move back journals BackSwapped: every file of the copy aside reads as the
 /// copy back hashed it. The copy back may take hours with the link up, and a write through a
 /// mapped view keeps the size and may keep every time: the compare cannot see it, the bytes do.
 /// One side is enough: the folder copied back read the same as these hashes. Told and stopped
@@ -377,19 +377,19 @@ enum Parent {
     /// Not reached (a drive not there, a link that leads nowhere, a share that dropped), or the
     /// copy's volume not known.
     Unreached,
-    /// A folder, but on another volume (another drive took the letter, RS3-4).
+    /// A folder, but on another volume (another drive took the letter).
     OtherVolume,
     /// A folder, but its serial is 0: which drive it is on is not known, neither the copy's nor
-    /// another (RL-3).
+    /// another.
     Unknown,
     /// A folder, but the copy's serial in the journal is 0: which drive the copy was on is not
-    /// known (RL2-2).
+    /// known.
     CopyUnknown,
 }
 
 /// The folder `p` is in, opened through any link (a junction or mount point that leads nowhere
 /// does not answer), and whether it is on the volume `on` is on: only then is `p` not found gone
-/// for certain; otherwise it is unknown, never gone (RS-3, RS2-1).
+/// for certain; otherwise it is unknown, never gone.
 fn parent_answers(fs: &dyn Fs, p: &Path, on: Option<&win::Identity>) -> Parent {
     let (Some(on), Some(d)) = (on, p.parent()) else { return Parent::Unreached };
     match fs.item(d, true) {
@@ -417,7 +417,7 @@ pub enum Original {
 /// sets the times back) is seen here.
 fn same_bytes(fs: &dyn Fs, original: &Path, copy: &Path, items: &[Item], w: &Watch) -> Result<(), Odd> {
     // A file a program holds open without sharing (a database, a disk image) cannot be read:
-    // the program is named, so the user knows what to close (R-SPACE-MV3-6).
+    // the program is named, so the user knows what to close.
     let unreadable = |what: String, p: &Path, e: std::io::Error| {
         if matches!(e.raw_os_error(), Some(32 | 33))
             && let Ok(h) = fs.holders(&[p.to_path_buf()], &|| false)
@@ -514,7 +514,7 @@ fn remove_ours(fs: &dyn Fs, p: &Path, ident: Option<&win::Identity>) -> Result<O
         Err(e) if win::is_gone(&e) => Ok(None),
         Err(e) => Err(format!("{} could not be read ({})", show(p), win::describe(&e))),
         Ok(i) if i.tag.is_none() && ident.is_some_and(|x| x.same(&i.ident)) => {
-            // Judged again on the handle that removes it (L1: never a fresh look by name alone).
+            // Judged again on the handle that removes it (never a fresh look by name alone).
             let ours = |i: &win::Item| i.tag.is_none() && ident.is_some_and(|x| x.same(&i.ident));
             match fs.remove_tree_if(p, &ours) {
                 Ok(true) => Ok(None),
@@ -592,7 +592,7 @@ pub fn put_back(fs: &dyn Fs, j: &Journal, rec: &Record, want: Option<&[Item]>) -
 }
 
 /// `put_back`; `live`: by the move itself as it fails (its copy is this run's own: a copy that is
-/// not what it made is kept with the journal), else a recovery (SPACEP-1: a copy is removed only
+/// not what it made is kept with the journal), else a recovery (a copy is removed only
 /// once it is proved a copy of the original, `drop_copy`).
 fn put_back_as(fs: &dyn Fs, j: &Journal, rec: &Record, want: Option<&[Item]>, live: bool, w: &Watch) -> Result<Back, String> {
     let (src, target, aside) = (rec.source(), rec.target(), rec.aside());
@@ -629,7 +629,7 @@ fn put_back_as(fs: &dyn Fs, j: &Journal, rec: &Record, want: Option<&[Item]>, li
             // In a recovery the original stands in for the copy as it landed, and the link may
             // have been up for days: what names, sizes and times cannot show, the bytes do.
             // Against the copy as it landed (same volume) times count; against the original
-            // (another volume) the bytes do instead (R-SPACE-MV3-1).
+            // (another volume) the bytes do instead.
             let checked = compare(fs, &target, &reference, want.is_some()).and_then(|()| if want.is_none() { same_bytes(fs, &aside, &target, &reference, &quiet()) } else { Ok(()) });
             match checked {
                 Ok(()) => {}
@@ -670,14 +670,14 @@ fn put_back_as(fs: &dyn Fs, j: &Journal, rec: &Record, want: Option<&[Item]>, li
 
 /// The original is in its place: our copy goes, then the journal. The copy goes only when it is
 /// what VibeSpace made (its identity, judged again on the handle that removes it: `remove_ours`).
-/// In a recovery (not `live`) it must also be provably a copy (SPACEP-1, H1: a journal is a file
+/// In a recovery (not `live`) it must also be provably a copy (a journal is a file
 /// any program of the account can write, and could name any folder with its identity): every file
 /// of it reads the same as the start of its namesake in the original at the old path (`copy_within`:
 /// a file the copy was cutting when it stopped is shorter, never different), so removing it loses
 /// no byte; one that is not is kept, and so is the journal (Err, naming both places). With `live`
 /// (the move's own failure) the record and the identity are this process's own, taken from the
 /// folder it made moments ago, never read from a file: the identity is the proof. A copy that is
-/// not what VibeSpace made is left, and the journal is kept with it (SPACEP-2, L3), so no copy is
+/// not what VibeSpace made is left, and the journal is kept with it, so no copy is
 /// ever left without a record.
 fn drop_copy(fs: &dyn Fs, j: &Journal, rec: &Record, live: bool, w: &Watch) -> Result<Back, String> {
     let (src, target) = (rec.source(), rec.target());
@@ -706,7 +706,7 @@ fn drop_copy(fs: &dyn Fs, j: &Journal, rec: &Record, live: bool, w: &Watch) -> R
 }
 
 /// Every entry of `copy` is in `original` under the same relative name and of the same kind, and
-/// every file of it, and every named stream of each (L-3), is a copy of its namesake there cut
+/// every file of it, and every named stream of each, is a copy of its namesake there cut
 /// short at most (`Fs::same_prefix`: equal, shorter and reading the same as its start, or of its
 /// length with a zero tail); `copy` holds no link, special or online-only file. Err: a difference
 /// (Differs), no answer (Unknown: a file in use, unreadable), or `w`'s stop (Stopped). Told as it
@@ -723,7 +723,7 @@ fn copy_within(fs: &dyn Fs, copy: &Path, original: &Path, w: &Watch) -> Result<(
     }
     let o = super::walk(fs, original, w.stop).map_err(|e| stopped_or(format!("the original could not be read: {e}")))?;
     let have: std::collections::HashMap<&[u16], &Item> = o.items.iter().map(|i| (i.rel.as_slice(), i)).collect();
-    // Streams are asked only where the copy's volume keeps them (A3: FILE_NAMED_STREAMS; FAT and
+    // Streams are asked only where the copy's volume keeps them (FILE_NAMED_STREAMS; FAT and
     // exFAT keep none, and some answer the question with an error of their own). A volume that
     // cannot be asked is asked about its streams anyway.
     let streams_kept = fs.volume(copy).map_or(true, |v| v.flags & 0x0004_0000 != 0);
@@ -731,7 +731,7 @@ fn copy_within(fs: &dyn Fs, copy: &Path, original: &Path, w: &Watch) -> Result<(
         match fs.streams(p) {
             Ok(v) if v.is_empty() => Ok(()),
             // The engine makes a copy's folders new (CreateDirectoryW) and never copies a folder's
-            // streams: a folder of the copy with one is no folder it made (A1).
+            // streams: a folder of the copy with one is no folder it made.
             Ok(_) => Err(Odd::Differs(format!("{what} holds a stream the original does not"))),
             Err(e) => Err(Odd::Unknown(format!("{what} could not be read ({})", win::describe(&e)))),
         }
@@ -811,7 +811,7 @@ pub enum CopyMore {
 }
 
 /// Whether the copy of a move that did not finish holds anything that is nowhere else, read
-/// until `stop` says stop (A2: a big copy takes a while). Looks, changes nothing (the command
+/// until `stop` says stop (a big copy takes a while). Looks, changes nothing (the command
 /// line's `forget` says it before the record goes).
 pub fn copy_holds_more(fs: &dyn Fs, rec: &Record, stop: &dyn Fn() -> bool) -> CopyMore {
     let target = rec.target();
@@ -867,8 +867,8 @@ fn finish(fs: &dyn Fs, j: &Journal, rec: &Record, keep: Original, w: &Watch) -> 
     if original && keep != Original::Keep {
         if keep == Original::Remove {
             // Cleared on the wire whatever it found, as in the move: a failed check leaves no
-            // "Checking … k of n" and no Stop while the window learns where each side is
-            // (R-SPACE-MV5-1).
+            // "Checking … k of n" and no Stop while the window learns where each
+            // side is.
             let checked = copy_holds_the_original(fs, rec, w);
             if let Some(b) = w.beat {
                 b.set(|p| (p.against, p.removing) = (None, checked.is_ok()), true);
@@ -918,7 +918,7 @@ pub fn put_back_back(fs: &dyn Fs, j: &Journal, rec: &Record) -> Result<Vec<Strin
         Err(e) => return Err(format!("{} could not be read ({})", show(&target), win::describe(&e))),
     }
     let mut notes = Vec::new();
-    // The folder copied back goes by its identity (M1): its name is bound to this move
+    // The folder copied back goes by its identity: its name is bound to this move
     // (`<source>.vsback-<id>`), so no journal can aim it at another folder; the copy is the data.
     let staging = rec.staging();
     if let Some(n) = remove_ours(fs, &staging, rec.staging_ident.as_ref())? {
@@ -932,14 +932,14 @@ pub fn put_back_back(fs: &dyn Fs, j: &Journal, rec: &Record) -> Result<Vec<Strin
 }
 
 /// Finish a move back whose link was going (phase BackSwapped): everything is looked at first
-/// (a copy aside that cannot be read, its drive perhaps not there, stops it here: RS-3); (with
+/// (a copy aside that cannot be read, its drive perhaps not there, stops it here); (with
 /// `check`: a recovery) the copied-back folder is checked to hold the copy aside
 /// (`folder_holds_the_copy`) while it is still at its own name, where no program uses it
-/// (RS-2); our link goes, the copied-back folder takes the old name (after a crash past that
+///; our link goes, the copied-back folder takes the old name (after a crash past that
 /// rename it is checked there instead), the old path's drive writes its cache to the disk, the
 /// copy aside goes, the record with it. The move back itself passes no `check`: it has just
 /// copied every file back hashed on both sides, found the copy aside unchanged since (names,
-/// sizes, times, ids, no holder) and read every file of it again against those hashes (RS-1).
+/// sizes, times, ids, no holder) and read every file of it again against those hashes.
 pub fn finish_back(fs: &dyn Fs, j: &Journal, rec: &Record, check: bool) -> Result<Vec<String>, String> {
     let (src, target, staging, taside) = (rec.source(), rec.target(), rec.staging(), rec.target_aside());
     let ours = |i: &win::Item| rec.staging_ident.as_ref().is_some_and(|s| s.same(&i.ident));
@@ -950,9 +950,9 @@ pub fn finish_back(fs: &dyn Fs, j: &Journal, rec: &Record, check: bool) -> Resul
         Err(e) if win::is_gone(&e) => false,
         Err(e) => return Err(format!("{} could not be read ({})", show(&staging), win::describe(&e))),
     };
-    // The way out when the copy aside really is gone (DECISIONS "Known limits"), said with each
-    // refusal below that may be that case (RS3-4). Without staging, only when the folder at the
-    // old path is the one copied back (RL-4): else Forget would drop the only record of the data.
+    // The way out when the copy aside really is gone (a known limit), said with each
+    // refusal below that may be that case. Without staging, only when the folder at the
+    // old path is the one copied back: else Forget would drop the only record of the data.
     let if_gone = || {
         let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if staged {
@@ -966,7 +966,7 @@ pub fn finish_back(fs: &dyn Fs, j: &Journal, rec: &Record, check: bool) -> Resul
     let aside = match fs.item(&taside, false) {
         Ok(i) => rec.target_ident.as_ref().is_some_and(|t| t.same(&i.ident)),
         // The one place a copy aside counts as gone: the removal below finds it gone only
-        // after this, or after it was checked (or read again, RS-1) to be a duplicate.
+        // after this, or after it was checked (or read again) to be a duplicate.
         Err(e) if win::is_gone(&e) => match parent_answers(fs, &taside, rec.target_ident.as_ref()) {
             Parent::Answers => false,
             Parent::Unreached => return Err(format!("The copy at {} could not be read: the folder it is in cannot be reached (is its drive connected?): it is kept, and so is the journal.{}", show(&taside), if_gone())),
@@ -1048,7 +1048,7 @@ pub fn recover(fs: &dyn Fs, env: &Env, rec: &Record) -> Result<String, String> {
 }
 
 /// `recover`, its long read (the check before the original goes) told to `progress` and
-/// stopped by `stop` (R-SPACE-MV3-3): a Stop keeps both and the journal, in words that begin
+/// stopped by `stop`: a Stop keeps both and the journal, in words that begin
 /// with `STOPPED`.
 pub fn recover_with(fs: &dyn Fs, env: &Env, rec: &Record, stop: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<String, String> {
     let (src, target) = (show(&rec.source()), show(&rec.target()));
@@ -1108,7 +1108,7 @@ pub fn recover_parts(fs: &dyn Fs, env: &Env, rec: &Record, stop: &AtomicBool, pr
 /// Of the done records of moves of `link` (a folder moved, its link removed by hand, made again
 /// and moved again has several), the one whose copy the link at `link` leads to now; else the
 /// newest (its Move back plan then says where the link leads instead). Times cannot order them:
-/// two moves in one second tie, a clock set back reverses them (R-SPACE-MV2-5). Reads the link:
+/// two moves in one second tie, a clock set back reverses them. Reads the link:
 /// a worker's thread only.
 pub fn record_for_link(fs: &dyn Fs, records: &[Record], link: &Path) -> Option<Record> {
     let done: Vec<&Record> = records.iter().filter(|r| r.phase == Phase::Done && same_path(&r.source(), link)).collect();
@@ -1125,7 +1125,7 @@ pub struct Side {
     pub state: String,
 }
 
-/// Where each side of a move is (R-SPACE-MV2-6), looked at now: the old path, the original
+/// Where each side of a move is, looked at now: the old path, the original
 /// aside, the copy (a move back: also the folder copied back, the copy aside). A place that
 /// holds nothing is shown only for the old path and the copy. Looks, changes nothing.
 pub fn sides(fs: &dyn Fs, rec: &Record) -> Vec<Side> {
@@ -1148,7 +1148,7 @@ pub fn sides(fs: &dyn Fs, rec: &Record) -> Vec<Side> {
     };
     let copy = |i: &win::Item| if is_copy(rec)(i) { "the copy VibeSpace made".to_string() } else { "not the copy VibeSpace made".to_string() };
     // An aside with fewer files than were moved is part removed (a removal cut short): it is
-    // what is left of the original, never "the original" (R-SPACE-MV3-5).
+    // what is left of the original, never "the original".
     let original = |i: &win::Item| {
         if !is_original(rec)(i) {
             return "not the original".to_string();
@@ -1176,7 +1176,7 @@ pub fn sides(fs: &dyn Fs, rec: &Record) -> Vec<Side> {
     places.into_iter().filter_map(|(label, path, what, always)| read(&path, what, always).map(|state| Side { label: label.into(), path, state })).collect()
 }
 
-/// Forget the record of a move that cannot go on (R-SPACE-MV2-6): only its journal goes,
+/// Forget the record of a move that cannot go on: only its journal goes,
 /// nothing on the disk is touched. Under the move's lock, and only while the journal is still
 /// the one shown (`rec`). Ok: what was done, in words.
 pub fn forget(env: &Env, rec: &Record) -> Result<String, String> {
@@ -1213,7 +1213,7 @@ fn in_use(fs: &dyn Fs, root: &Path, items: &[Item], e: &std::io::Error) -> Strin
     }
 }
 
-/// Move `req.source` into `req.dest` and leave a link (SPEC.md §6.3). `cancel` is read while
+/// Move `req.source` into `req.dest` and leave a link. `cancel` is read while
 /// copying only; the check before the original goes cannot be stopped here (`move_folder_with`).
 pub fn move_folder(fs: &dyn Fs, env: &Env, req: &Request, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Moved, Failed> {
     move_folder_with(fs, env, req, cancel, &AtomicBool::new(false), progress)
@@ -1221,7 +1221,7 @@ pub fn move_folder(fs: &dyn Fs, env: &Env, req: &Request, cancel: &AtomicBool, p
 
 /// `move_folder` with the check's own Stop: Cancel (`stop` while copying) and Stop (`check`
 /// while checking the copy against the original) are two flags, so a Cancel that lands as the
-/// copy ends is ignored as it always was, never read as a Stop (R-SPACE-MV4-2).
+/// copy ends is ignored as it always was, never read as a Stop.
 pub fn move_folder_with(fs: &dyn Fs, env: &Env, req: &Request, stop: &AtomicBool, check: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Moved, Failed> {
     journal(env)?;
     // The plan is a plan: everything is looked at again, right now.
@@ -1259,7 +1259,7 @@ pub fn move_planned(fs: &dyn Fs, env: &Env, plan: Plan, stop: &AtomicBool, check
     write(j, &rec).map_err(|e| Failed { why: format!("Nothing was moved: {e}"), kept: false })?;
     fs.checkpoint("journaled");
     // Asked again now that this move's journal is there: of two windows starting a move of
-    // the same folder at once, at least one sees the other's (R-SPACE-MV2-1).
+    // the same folder at once, at least one sees the other's.
     if let Some((_, other)) = super::another_move(j, &from, Some(&plan.from_ident), &rec.id) {
         let _ = j.remove(&rec.id);
         return Err(Failed { why: format!("Nothing was moved: {}", lower(&other)), kept: false });
@@ -1303,7 +1303,7 @@ pub fn move_planned(fs: &dyn Fs, env: &Env, plan: Plan, stop: &AtomicBool, check
     fs.checkpoint("aside-journaled");
     let aside = rec.aside();
     // Only the folder that was planned is taken aside, judged on the handle that renames it:
-    // never another move's link or a folder made again under its name (R-SPACE-MV2-1).
+    // never another move's link or a folder made again under its name.
     match fs.rename_if(&from, &aside, &|i: &win::Item| i.tag.is_none() && i.ident.same(&plan.from_ident)) {
         Ok(true) => {}
         Ok(false) => {
@@ -1344,7 +1344,7 @@ pub fn move_planned(fs: &dyn Fs, env: &Env, plan: Plan, stop: &AtomicBool, check
         rec.phase = Phase::Aside;
         let backed_off = write(j, &rec).is_ok();
         fs.checkpoint("backing-off");
-        // The original is never removed behind a copy that failed its check (R-SPACE-MV2-3).
+        // The original is never removed behind a copy that failed its check.
         let r = if backed_off { put_back_as(fs, j, &rec, Some(&copied.copy), true, &quiet()) } else { finish(fs, j, &rec, Original::Keep, &quiet()).map(Back::Finished) };
         return match r {
             Ok(Back::Put(n)) if n.is_empty() => Err(Failed { why: format!("{why}: nothing changed"), kept: false }),
@@ -1363,7 +1363,7 @@ pub fn move_planned(fs: &dyn Fs, env: &Env, plan: Plan, stop: &AtomicBool, check
     // be read keeps both and the journal at Linking (the next start checks again).
     let halt = || check.load(Ordering::Relaxed);
     let checked = copy_holds_the_original(fs, &rec, &Watch { stop: &halt, beat: Some(&beat) });
-    // Cleared on the wire at once: from here nothing can be stopped (R-SPACE-MV4-1).
+    // Cleared on the wire at once: from here nothing can be stopped.
     beat.set(|p| (p.against, p.removing) = (None, checked.is_ok()), true);
     match checked {
         Ok(()) => {}
@@ -1399,14 +1399,14 @@ pub fn move_planned(fs: &dyn Fs, env: &Env, plan: Plan, stop: &AtomicBool, check
     Ok(Moved { record: rec, notes })
 }
 
-/// Move a moved folder back to where it was (SPEC.md §6.4), under its lock and from its journal
+/// Move a moved folder back to where it was, under its lock and from its journal
 /// as it is now. Ok: notes. `cancel` is read while copying only (`move_back_with`).
 pub fn move_back(fs: &dyn Fs, env: &Env, rec: &Record, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Vec<String>, Failed> {
     move_back_with(fs, env, rec, cancel, &AtomicBool::new(false), progress)
 }
 
 /// `move_back` with the Stop of its read of the copy aside (`check`, its own flag as in
-/// `move_folder_with`): a Stop puts it back, still moved (RS-1).
+/// `move_folder_with`): a Stop puts it back, still moved.
 pub fn move_back_with(fs: &dyn Fs, env: &Env, rec: &Record, stop: &AtomicBool, check: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Vec<String>, Failed> {
     move_back_as(fs, env, rec, false, stop, check, progress)
 }
@@ -1486,11 +1486,11 @@ fn move_back_as(fs: &dyn Fs, env: &Env, rec: &Record, bound: bool, stop: &Atomic
     }
     fs.checkpoint("back-compared");
     // The compare saw names, sizes, times, ids and no holder; the bytes are read too before
-    // anything can remove the copy aside (RS-1). A difference, a read that fails or a Stop
+    // anything can remove the copy aside. A difference, a read that fails or a Stop
     // puts it back: the copy is the data, the folder copied back goes.
     let halt = || check.load(Ordering::Relaxed);
     let read = reads_as_copied(fs, &taside, &copied, &Watch { stop: &halt, beat: Some(&beat) });
-    // Cleared on the wire whatever it found: from here nothing can be stopped (R-SPACE-MV5-1).
+    // Cleared on the wire whatever it found: from here nothing can be stopped.
     beat.set(|p| p.against = None, true);
     if let Err(odd) = read {
         let why = if odd == Odd::Stopped { BACK_STOPPED.to_string() } else { odd.why() };

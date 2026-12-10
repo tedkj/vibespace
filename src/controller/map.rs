@@ -107,7 +107,7 @@ impl App {
         } else if scanning && (t.node(root).has(tree::PENDING) || total == 0) {
             "Reading…".into()
         } else if t.node(root).has(tree::PENDING) {
-            // Nothing is reading it: a cancel left it (SPA-2's honest states, here too).
+            // Nothing is reading it: a cancel left it (the honest states, here too).
             "Not read: the scan was cancelled".into()
         } else if total == 0 {
             if t.node(root).is_dir() { "Nothing here takes any room".into() } else { "This file takes no room".into() }

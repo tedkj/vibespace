@@ -105,7 +105,7 @@ impl Identity {
         ids && created && guid
     }
 
-    /// On the volume `o` is on (RS2-1; moved here to be tested on its own, RS3-2): the serial
+    /// On the volume `o` is on (moved here to be tested on its own): the serial
     /// (full, or the low 32 bits where either is short, as `same`) and the GUID names where
     /// both are known (a clone keeps the serial, not the GUID name); a zero serial is unknown.
     pub fn same_volume(&self, o: &Identity) -> bool {
@@ -360,7 +360,7 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Rename `from` to `to` (never replacing what is there), but only while what `from` names is
 /// what `is` accepts: it is judged on the handle that renames it (opened for DELETE, never
-/// through a link), so what is renamed is what was checked (R-SPACE-MV2-1). Ok(false): it is
+/// through a link), so what is renamed is what was checked. Ok(false): it is
 /// not, and nothing was renamed.
 pub fn rename_if(from: &Path, to: &Path, is: &dyn Fn(&Item) -> bool) -> io::Result<bool> {
     use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FileRenameInfo, SYNCHRONIZE, SetFileInformationByHandle};
@@ -607,7 +607,7 @@ pub fn remove_tree_if(path: &Path, is: &dyn Fn(&Item) -> bool) -> io::Result<boo
         let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         if SetFileInformationByHandle(h.0, FileDispositionInfo, (&d as *const FILE_DISPOSITION_INFO).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) == 0 {
             let e = io::Error::last_os_error();
-            // The folder stays: so does its read-only mark (A4, as `remove_dir` puts it back).
+            // The folder stays: so does its read-only mark (as `remove_dir` puts it back).
             if cleared {
                 set(it.attrs);
             }
@@ -634,13 +634,13 @@ pub fn item_of_file(f: &std::fs::File) -> io::Result<Item> {
     item_of(&h)
 }
 
-/// The file (or named stream: `path:name:$DATA`) `copy` is a copy of `original` cut short at most
-/// (H1, M-A): shorter, it reads the same as the original's start; of the original's length, it
+/// The file (or named stream: `path:name:$DATA`) `copy` is a copy of `original` cut short at most:
+/// shorter, it reads the same as the original's start; of the original's length, it
 /// reads the same up to a point and is zeros from there to its end (`CopyFile2` sizes the
 /// destination up front, so a copy cut inside a file has the full length and a zero tail). Anything
 /// else is Ok(Some(false)). Both opened as themselves (a link is never followed: it reads as no
 /// file); the copy held against writers while it is read, the original shared for writing too (a
-/// program may have it open: only the copy is ever removed: L-1). Ok(None): `stop` said stop.
+/// program may have it open: only the copy is ever removed). Ok(None): `stop` said stop.
 pub fn same_prefix(copy: &Path, original: &Path, stop: &dyn Fn() -> bool) -> io::Result<Option<bool>> {
     use std::io::Read;
     use std::os::windows::ffi::OsStringExt;
@@ -688,7 +688,7 @@ pub fn same_prefix(copy: &Path, original: &Path, stop: &dyn Fn() -> bool) -> io:
 }
 
 /// The named streams of a file (`:name:$DATA`, as Windows names them), its unnamed one left out
-/// (L-3: a copy file's streams are proved too). None on a file system that keeps no streams.
+/// (a copy file's streams are proved too). None on a file system that keeps no streams.
 pub fn streams(p: &Path) -> io::Result<Vec<std::ffi::OsString>> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;

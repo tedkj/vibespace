@@ -55,7 +55,7 @@ pub struct Volume {
     pub root: String,
     /// The scanned folder's volume serial (FILE_ID_INFO; 0: unknown): a recycle checks its
     /// items are still on this volume (a disk swapped under the same letter is not). Read as
-    /// the walk reads the folder: through a link at the root (R2-SPACE-1).
+    /// the walk reads the folder: through a link at the root.
     pub serial: u64,
     /// The scanned folder's own file id, read the same way (0: unknown).
     pub id: u64,
@@ -84,7 +84,7 @@ impl Scan {
 pub fn normalize(path: &Path) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     // Worked on the UTF-16 units throughout, never on a lossy string: a name Rust cannot spell (a
-    // lone surrogate) keeps its exact units, through a verbatim root too (SPACE-CLI-12).
+    // lone surrogate) keeps its exact units, through a verbatim root too.
     let bs = u16::from(b'\\');
     let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
     let drive = |v: &[u16]| v.len() == 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
@@ -240,7 +240,7 @@ pub fn list(path: &[u16], cancel: &AtomicBool, mode: &Mode) -> Listing {
 
 /// A file the listing says takes no room although it is bigger than any file NTFS keeps inside
 /// its own record (~700 bytes): WOF-compressed (CompactOS, `compact /exe`, CompactGUI). wof.sys
-/// hides the reparse point and reports 0 allocated in the listing (X15WFS-2, proved). Never a
+/// hides the reparse point and reports 0 allocated in the listing (proved). Never a
 /// folder, a link, a sparse file or a cloud placeholder (those are 0 on purpose).
 pub fn hides_its_size(e: &Entry) -> bool {
     use crate::tree::{ATTR_DIRECTORY, ATTR_OFFLINE, ATTR_RECALL_ON_DATA_ACCESS, ATTR_RECALL_ON_OPEN, ATTR_SPARSE};
@@ -341,7 +341,7 @@ fn parse(buf: &[u64], class: i32, out: &mut Listing) -> bool {
 // ---------- the volume ----------
 
 /// The drive under `path`: its file system, whether it is a network drive, its free space.
-/// Asked through the path's verbatim form, as the walk reads the folder (A-Space-1): in plain
+/// Asked through the path's verbatim form, as the walk reads the folder: in plain
 /// text Windows drops a name's trailing dot or space, so a real `j.` beside a junction `j` would
 /// get `j`'s target's facts. The root it finds is kept and asked in its plain form, as before.
 pub fn volume(path: &Path) -> Volume {
@@ -428,7 +428,7 @@ pub struct Ident {
     /// or a folder link whose target could not be read: never a folder to remove.
     pub drive: bool,
     /// Online only now (a cloud placeholder whose data is not on this disk): never sent, as
-    /// the scan never offers one (FS4).
+    /// the scan never offers one.
     pub online: bool,
     /// How many names the file has (hard links; 1 for most, 0: unknown).
     pub links: u32,
@@ -440,7 +440,7 @@ pub fn ident(path: &[u16]) -> Result<Ident, u32> {
 }
 
 /// How many names (hard links) the file at `path` (`\\?\`, no NUL) has: one handle for its
-/// attributes and one query, the least that tells (X15R2BC-2). 0: unknown.
+/// attributes and one query, the least that tells. 0: unknown.
 pub fn links(path: &[u16]) -> u32 {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -485,7 +485,7 @@ pub fn volume_root(path: &std::path::Path) -> bool {
 
 /// The scanned folder as the walk reads it: a junction, symbolic link or mount point at the
 /// root is followed (the walk lists its target), so its serial is the target's volume, the one
-/// every item under it is on (R2-SPACE-1: the link's own serial is its parent volume's).
+/// every item under it is on (the link's own serial is its parent volume's).
 pub fn root_ident(path: &[u16]) -> Result<Ident, u32> {
     ident_as(path, true)
 }
@@ -613,7 +613,7 @@ fn run(tree: Arc<RwLock<Tree>>, starts: Vec<u32>, fresh: bool, notify: Arc<dyn F
         // folder. Asked here, off the UI thread: on an unreachable share this waits ~21 s. Asked
         // through the root's verbatim form, as the walk reads it: a folder whose name ends in a
         // dot or a space (VibeSpace-cli.exe hands one over exactly) is never mistaken for a file
-        // beside it named without them (SPACE-CLI-1).
+        // beside it named without them.
         let verbatim = {
             use std::os::windows::ffi::OsStringExt;
             PathBuf::from(std::ffi::OsString::from_wide(&long(&tree.read().unwrap().path_units(0))))
@@ -628,7 +628,7 @@ fn run(tree: Arc<RwLock<Tree>>, starts: Vec<u32>, fresh: bool, notify: Arc<dyn F
         let mut vol = self::volume(&root_path);
         // The path copied out first: no lock is held while a share that went away keeps
         // CreateFileW waiting (~21 s), so a rescan's `tree.write()` on the UI thread never
-        // waits for it (X15CON-5).
+        // waits for it.
         let root_units = long(&tree.read().unwrap().path_units(0));
         if let Ok(i) = root_ident(&root_units) {
             (vol.serial, vol.id) = (i.serial, i.id);

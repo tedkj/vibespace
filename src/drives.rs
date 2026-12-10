@@ -82,8 +82,8 @@ pub fn info(root: &str) -> Info {
 }
 
 /// The volume's label and file-system name as shown, from the buffers Windows filled (up to
-/// their NUL). Both are cleaned: a network drive's server names its own file system
-/// (IN-VibeSpace-5).
+/// their NUL). Both are cleaned: a network drive's server names its own file
+/// system.
 fn names(out: &mut Info, label: &[u16], fs: &[u16]) {
     let z = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
     out.label = crate::tree::clean_max(&z(label), 255);

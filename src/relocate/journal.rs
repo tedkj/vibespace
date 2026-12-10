@@ -52,7 +52,7 @@ pub struct Record {
     pub bytes: u64,
     /// When the move started (unix seconds).
     pub at: u64,
-    /// Where the copy went as Windows ended up at it when the move was planned (RIN3-9): Move
+    /// Where the copy went as Windows ended up at it when the move was planned: Move
     /// back and recovery act only while `target` still leads there. Empty: a journal from
     /// before.
     #[serde(default)]
@@ -228,7 +228,7 @@ impl Journal {
     }
 }
 
-/// A lock file that is a link (opened as itself) is no lock of ours (L3): refused; closing it
+/// A lock file that is a link (opened as itself) is no lock of ours: refused; closing it
 /// removes the link's own name only.
 fn no_link(f: std::fs::File) -> io::Result<std::fs::File> {
     use std::os::windows::fs::MetadataExt;
@@ -244,7 +244,7 @@ pub fn lock_attributes(attrs: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// The most a journal file is read (IN-VibeSpace-7): its fields, two paths and a folder's
+/// The most a journal file is read: its fields, two paths and a folder's
 /// permissions take a few KB. One larger is no journal of ours, and is never read whole.
 pub const MAX_JOURNAL: u64 = 1 << 20;
 

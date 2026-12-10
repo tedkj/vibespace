@@ -242,7 +242,7 @@ impl Faulty {
     /// An item at `at` as this drive's faked facts make it.
     fn faked(&self, at: &Path, it: &mut Item) {
         // By how it is spelled, else by where Windows ends up (an 8.3 short name). Not for a
-        // link read as itself: it lives on its host's volume, never where it leads (RS3-3).
+        // link read as itself: it lives on its host's volume, never where it leads.
         let resolve = || if it.tag.is_some() { None } else { Real.final_path(at).ok().and_then(|f| self.drive_of(&f)) };
         let drive = self.drive_of(at).or_else(resolve);
         if let Some((_, serial)) = drive {

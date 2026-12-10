@@ -26,7 +26,7 @@ struct Check {
 /// The counted files at or under `n` (`exact`: its `\\?\` path) that have a name the tree does
 /// not know of (`known_names`: not in the scan, not sent to the bin from it), as (id, size on
 /// disk): emptying the bin frees nothing for one of them unless the scan still holds a name of
-/// it (X15WFS-4, X15R2BC-1). On the worker, before the bin renames them (X15R2BC-2): one path
+/// it. On the worker, before the bin renames them: one path
 /// buffer for the walk, and one handle and one query per counted file.
 fn named_outside(t: &Tree, n: u32, exact: &[u16]) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
@@ -70,7 +70,7 @@ fn as_seen(c: &Check, now: &crate::scan::Ident, serial: u64) -> Result<(), Fate>
         Err(Fate::Unknown(UNIDENTIFIED.into()))
     } else if changed(c, now, serial) || now.online {
         // Online only now (OneDrive freed its space since the scan): the scan never offers one
-        // (FS4), so it changed; read again, it shows as online only.
+        // so it changed; read again, it shows as online only.
         Err(Fate::Changed)
     } else {
         Ok(())
@@ -97,7 +97,7 @@ fn known(x: u64) -> bool {
 
 /// The volume serial and the file id are known both as the scan saw them and as they are now:
 /// a zero (or all-ones) id or serial is unknown, never "the same", and nothing else stands in
-/// for it (a file replaced under its name may keep its size and time; SOL-SPACE-2).
+/// for it (a file replaced under its name may keep its size and time).
 fn identified(c: &Check, now: &crate::scan::Ident, serial: u64) -> bool {
     known(serial) && known(now.serial) && known(c.id) && known(now.id)
 }
@@ -120,7 +120,7 @@ fn some(names: &[String]) -> String {
     if names.len() == 1 { names[0].clone() } else { format!("{} items", format::count(names.len() as u64)) }
 }
 
-/// What a Delete of the selected items would do, as the scan knows it (FS4).
+/// What a Delete of the selected items would do, as the scan knows it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Doomed {
     /// What is offered to the Recycle Bin.
@@ -347,7 +347,7 @@ impl App {
         if tops.is_empty() {
             return;
         }
-        // FS4: online-only items (and folders holding one) never go: deleting them frees
+        // Online-only items (and folders holding one) never go: deleting them frees
         // nothing here, they never reach this PC's bin, and the cloud deletes them everywhere.
         let Doomed { go: items, online, synced, unread } = doomed(&t, &tops, &self.relocate_env.onedrive);
         let left: Vec<String> = online.iter().map(|&n| t.name(n)).collect();
@@ -372,7 +372,7 @@ impl App {
         let mut note = String::new();
         if unread > 0 {
             // A folder the scan could not read holds more than these totals say: never a
-            // made-up "0 files" (FS4).
+            // made-up "0 files".
             note.push_str(&format!(
                 "{} could not be read, so what is in {} is not known and the totals above may be low. ",
                 format::plural(unread, "folder", "folders"),
@@ -442,7 +442,7 @@ impl App {
                 })
                 .collect();
             // Hard links are told apart only where ids are trusted, and a scan of a whole volume
-            // holds every name a file there can have (X15R2BC-2): only then is nothing read.
+            // holds every name a file there can have: only then is nothing read.
             let links = t.seen.on.then(|| t.root_path.clone());
             (checks, self.st.borrow().volume.serial, links)
         };
@@ -476,7 +476,7 @@ impl App {
     }
 
     pub(super) fn recycled(self: &Rc<Self>, tree_gen: u64, nodes: Vec<u32>, result: Result<(), crate::shell::Refusal>, fates: Vec<Fate>, held: Vec<Vec<(u64, u64)>>) {
-        // Refused before anything moved: a folder that stayed lost nothing (R2-SPACE-4).
+        // Refused before anything moved: a folder that stayed lost nothing.
         let nothing_went = result.as_ref().is_err_and(|r| r.nothing_went);
         self.st.borrow_mut().recycling = false;
         let Some(tree) = self.view.borrow().tree.clone() else { return };
@@ -534,7 +534,7 @@ impl App {
             t.recycle(&moved);
             // A file with a name outside the scan stays on the disk under that name. Only one
             // the tree lost counts: one whose name in the scan took it over (`forget`) is not in
-            // what the tree lost in the first place (X15R2BC-1).
+            // what the tree lost in the first place.
             let mut once = std::collections::HashSet::new();
             for (id, alloc) in named {
                 if !t.seen.contains(id) && once.insert(id) {

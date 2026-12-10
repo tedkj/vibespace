@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 pub const NONE: u32 = u32::MAX;
 
-/// The deepest a folder is listed below the scanned one (IN-VibeSpace-6). A real tree is far
+/// The deepest a folder is listed below the scanned one. A real tree is far
 /// shallower: 256 names make a path of over 500 characters even at one letter each.
 pub const MAX_DEPTH: usize = 256;
 
@@ -35,7 +35,7 @@ pub const SPARSE: u16 = 256;
 /// Moved to the Recycle Bin, or replaced by a rescan: counts nothing, never shown.
 pub const GONE: u16 = 512;
 /// Kept in step with the cloud (a OneDrive placeholder, on this disk or online only): deleting
-/// it deletes it from the cloud on every device too (FS4).
+/// it deletes it from the cloud on every device too.
 pub const CLOUD: u16 = 1024;
 
 /// Which size the window sorts and draws by.
@@ -276,8 +276,8 @@ pub fn clean(s: &str) -> String {
     clean_max(s, 2048)
 }
 
-/// `clean`, at most `max` characters (IN-VibeSpace-4): a longer text is cut, an ellipsis marks
-/// the cut (characters only, never a byte). Not the template's `clean_max` (RIN3-12): runs of
+/// `clean`, at most `max` characters: a longer text is cut, an ellipsis marks
+/// the cut (characters only, never a byte). Not the template's `clean_max`: runs of
 /// whitespace are kept and nothing is trimmed, as a file name keeps its spaces.
 pub fn clean_max(s: &str, max: usize) -> String {
     let mut out = String::with_capacity(s.len().min(max.saturating_mul(4)));
@@ -297,7 +297,7 @@ pub fn clean_max(s: &str, max: usize) -> String {
 /// separators, the soft hyphen and the Unicode tag characters (U+E0000..U+E007F). The joiners
 /// U+200C (ZWNJ) and U+200D (ZWJ) are not among them: emoji sequences and Persian, Arabic and
 /// Indic names need them (family rule, 2026-10-20). The family's set
-/// (VibeTemplate's text.rs), IN-VibeSpace-4.
+/// (VibeTemplate's text.rs).
 pub fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
@@ -338,7 +338,7 @@ pub struct Tree {
     /// hand its size to. Only hard-linked files are in it.
     links: std::collections::HashMap<u64, u32>,
     /// Names of hard-linked files this tree sent to the Recycle Bin (`recycle`), per file id:
-    /// they still are names of the file, but not outside the scan (X15R2BC-1).
+    /// they still are names of the file, but not outside the scan.
     binned: std::collections::HashMap<u64, u32>,
 }
 
@@ -539,7 +539,7 @@ impl Tree {
             return added; // replaced by a rescan, or recycled, while it was being read
         }
         let first = self.nodes.len() as u32;
-        // IN-VibeSpace-6: a folder that leads back up (a share's symlink loop, a damaged index)
+        // A folder that leads back up (a share's symlink loop, a damaged index)
         // is never listed again and again. None deeper than MAX_DEPTH is listed; where ids are
         // trusted (local NTFS and ReFS, as for hard links), none with the id of a folder it is
         // in. Either is kept as a folder that could not be read in full, never descended.
@@ -650,13 +650,13 @@ impl Tree {
     }
 
     /// How many names of the file with this id the scan saw: the counted one and its hard-link
-    /// names (X15WFS-4: a file with more names than that has one outside the scan).
+    /// names (a file with more names than that has one outside the scan).
     pub fn names_of(&self, id: u64) -> u32 {
         1 + self.links.get(&id).copied().unwrap_or(0)
     }
 
     /// The names of the file with this id that this tree knows of: those in the scan and those
-    /// it sent to the Recycle Bin (X15R2BC-1: a name in the bin is not one outside the scan;
+    /// it sent to the Recycle Bin (a name in the bin is not one outside the scan;
     /// emptying the bin frees it).
     pub fn known_names(&self, id: u64) -> u32 {
         self.names_of(id) + self.binned.get(&id).copied().unwrap_or(0)

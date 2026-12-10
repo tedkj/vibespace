@@ -1,4 +1,4 @@
-//! "Move to another drive and leave a link" in the window (SPEC.md §6): the destination picker,
+//! "Move to another drive and leave a link" in the window: the destination picker,
 //! the plan dialog (worked out on a thread), the move and Move back on a thread with progress,
 //! and at start the journals, with the one safe action for a move that did not finish. Every
 //! answer carries the move's seq; one for another seq does nothing.
@@ -51,7 +51,7 @@ pub struct MoveState {
     pub plan: Option<Plan>,
     /// Cancel: read while copying only.
     pub stop: Arc<AtomicBool>,
-    /// Stop: the check before the original goes (its own flag, R-SPACE-MV4-2).
+    /// Stop: the check before the original goes (its own flag).
     pub halt: Arc<AtomicBool>,
     pub progress: Progress,
     /// The folder's parent in the tree (read again after), and the tree it is in.
@@ -94,7 +94,7 @@ impl App {
         self.st.borrow().moving.records.iter().find(|r| run::fix_of(r).is_some() && same_path(&r.source(), path)).cloned()
     }
 
-    /// The link's row leads back to its move that did not finish (R-SPACE-MV4-4: after Later,
+    /// The link's row leads back to its move that did not finish (after Later,
     /// or a Stop, the link itself is where the user looks).
     pub(super) fn unfinished_offer(&self) -> bool {
         let st = self.st.borrow();
@@ -248,7 +248,7 @@ impl App {
     }
 
     /// A plan refused because of a move that did not finish: that move's dialog, with its one
-    /// safe action (Later only hid it until the next start; R-SPACE-MV3-4).
+    /// safe action (Later only hid it until the next start).
     fn show_unfinished(self: &Rc<Self>, rec: Record) {
         {
             let mut st = self.st.borrow_mut();
@@ -373,7 +373,7 @@ impl App {
             Stage::Working | Stage::Recovering => {
                 // Cancel while copying; Stop while the check before the original goes is under
                 // way (a whole read of both sides: Stop keeps both), each its own flag. Nothing
-                // else can be stopped (R-SPACE-MV4-1, -2).
+                // else can be stopped.
                 let st = self.st.borrow();
                 let m = &st.moving;
                 if stoppable(&m.progress) {
@@ -490,7 +490,7 @@ impl App {
             return;
         }
         // It cannot go on: the dialog stays, saying why and where each side is, and offers to
-        // forget the record (R-SPACE-MV2-6).
+        // forget the record.
         if let (Err(why), Some((now, sides))) = (&result, stuck) {
             {
                 let mut st = self.st.borrow_mut();
@@ -515,7 +515,7 @@ impl App {
         match result {
             Ok(s) => self.toast(s, ToastKind::Ok),
             // Stopped: offered again at once (the journal read below), as after a Stop in the
-            // move itself (R-SPACE-MV4-4). Another window's lock: it is not offered while held.
+            // move itself. Another window's lock: it is not offered while held.
             Err(e) if e == run::BUSY || e.starts_with(run::STOPPED) => self.toast(e, ToastKind::Error),
             Err(e) => {
                 // Not offered again this session: it would only say the same.
@@ -655,7 +655,7 @@ impl App {
                     facts.push(fact("COPY", wrap_path(&r.target(), Self::ROOM)));
                     facts.push(fact("SIZE", format!("{} · {}", format::bytes(r.bytes), format::plural(r.files, "file", "files"))));
                 }
-                // Each says only what the action will do (R-SPACE-MV3-5).
+                // Each says only what the action will do.
                 note = match rec.map(|r| r.phase) {
                     Some(Phase::Linking) => "The copy was made. Finish puts the link in its place if it is missing, checks the copy holds the original, and removes the original only if it does; otherwise both are kept.".into(),
                     Some(Phase::Removing) => "It was moved and checked; removing the original did not finish. Finish checks the copy against what is left of the original, then removes it.".into(),
@@ -719,8 +719,8 @@ impl App {
             // The check before the original goes: a whole read of both sides, told as it goes.
             _ if checking => {
                 let (done, files, at, bytes) = p.against.unwrap_or_default();
-                // A move back reads the copy again against what its copy back read (RS-1), with
-                // the copy renamed aside: the old path leads nowhere until it ends (RS2-5).
+                // A move back reads the copy again against what its copy back read, with
+                // the copy renamed aside: the old path leads nowhere until it ends.
                 let what = if matches!(m.what, Some(What::Back(_))) { "Reading the copy again (the folder is unavailable meanwhile)" } else { "Checking the copy against the original" };
                 (
                     if bytes == 0 { 1.0 } else { (at as f64 / bytes as f64).min(1.0) as f32 },
@@ -769,7 +769,7 @@ impl App {
 }
 
 /// The check before the original goes is under way and not yet complete: only then is there
-/// something for Stop to stop (a late message saying n of n is not; R-SPACE-MV4-1).
+/// something for Stop to stop (a late message saying n of n is not).
 fn stoppable(p: &Progress) -> bool {
     !p.removing && p.against.is_some_and(|(done, files, ..)| done < files)
 }

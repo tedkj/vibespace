@@ -5,11 +5,11 @@
 //! folder with the window's own scanner (`scan::scan`, the same walker and the same rules for
 //! links, cloud placeholders, hard links, compressed and sparse files and folders it cannot read)
 //! and builds the window's lists from the tree it made (folders, types, largest files, the CSV),
-//! and it reads the move journal (`moves`). `recycle` (LOOSEN row 1, 2026-11-26) moves files and
+//! and it reads the move journal (`moves`). `recycle` (2026-11-26) moves files and
 //! folders to the Recycle Bin as the window's Move to Recycle Bin does, plan then apply, with the
 //! window's own checks (`before`/`after`, `doomed`) and the shell's Recycle Bin behind a progress
 //! sink that refuses any item the shell would delete for good (`shell::recycle_guarded`, measured).
-//! `plan move` / `plan move-back` / `apply` / `finish` / `forget` (LOOSEN row 2, 2026-11-30) are the
+//! `plan move` / `plan move-back` / `apply` / `finish` / `forget` (2026-11-30) are the
 //! window's Move to another drive, Move back, Finish / Put it back and Forget this record, done by the
 //! window's own engine and journal around folders held for the whole command (`Hold`, `Confined`);
 //! `start apply|finish`, `status`, `stop` and `runs` run them in the background (`cli_runs`). The
@@ -25,7 +25,7 @@
 //! own through `cli_guard::own_folder`, each file opened as itself and judged by the window's own
 //! parser: `read_moves`; never the window's reader, never its lock), and prefs.json's `recent`
 //! list, only to know which servers the person scans (a share path elsewhere is refused before
-//! anything opens it: `cli_guard`, rule F13).
+//! anything opens it: `cli_guard`, the family's path rule).
 //!
 //! VibeSpace-cli.exe's `main` (src/bin/vibespace-cli.rs) hands over its arguments and the real
 //! services (`Services::real`) and exits with the code `run` gives back; the tests hand over fakes.
@@ -577,7 +577,7 @@ fn line(p: &core::Parsed) -> Result<Line, Usage> {
             if units.last() == Some(&u16::from(b'"')) {
                 units.pop();
             }
-            // Empty or only spaces: no path at all (SPACE-CLI-17). A leading space otherwise is
+            // Empty or only spaces: no path at all. A leading space otherwise is
             // part of the name.
             if units.iter().all(|&c| c == u16::from(b' ')) {
                 return Err(core::usage(&APP, cmd, "The folder cannot be empty.", None));
@@ -957,11 +957,11 @@ pub struct NotScanned {
 }
 
 /// The folder the scanner gets for what was named, or why there is none. First the family's path
-/// rule on the text alone (`cli_guard::check_path`, F13: a share only on a server the person uses,
+/// rule on the text alone (`cli_guard::check_path`: a share only on a server the person uses,
 /// no device, object or verbatim-share form, no stream), so nothing is opened for a path it
-/// refuses; that gives the exact path made absolute and verbatim (SPACE-CLI-1, -15). Then a file
+/// refuses; that gives the exact path made absolute and verbatim. Then a file
 /// stands for the folder it is in, decided on that same absolute path. A device is refused;
-/// nothing at the path (or a name no file can have) is not_found (SPACE-CLI-17); a path that,
+/// nothing at the path (or a name no file can have) is not_found; a path that,
 /// opened, leads through a link off the drive or server it names is refused (`link_elsewhere`).
 pub fn scan_target(given: &Path, cwd: &Path, places: &dyn Places, probe: &dyn Fn(&Checked) -> Probe) -> Result<Checked, NotScanned> {
     // Core's input words, but for the two that speak of a file only (scan takes a folder or a
@@ -1126,7 +1126,7 @@ fn scan(a: &ScanArgs, s: &Services, call: &Call) -> Outcome<Res> {
         types_total,
         csv_file: None,
     };
-    // A scan stopped at its limit is a result and an error at once (F1's `partial`): what was
+    // A scan stopped at its limit is a result and an error at once (`partial`): what was
     // counted, exactly, and that it is not all.
     let mut error = d.cancelled.then(|| Failure {
         code: "partial",
@@ -1162,7 +1162,7 @@ struct Said {
     elapsed_ms: u64,
 }
 
-/// One or a few plain sentences, sizes, counts and shares only (F3): no file or folder name ever
+/// One or a few plain sentences, sizes, counts and shares only: no file or folder name ever
 /// goes into VibeSpace's own words; the names are in `tree` and `largest_files`, as data.
 fn scan_summary(x: &Said) -> String {
     use crate::format::{bytes, pct as share, plural};
@@ -1388,7 +1388,7 @@ pub enum NotRead {
     Io(Option<i32>),
 }
 
-/// The move journal as `moves` reads it, through the family's guard (B-Space-1), never through
+/// The move journal as `moves` reads it, through the family's guard, never through
 /// the window's reader (`Journal::read_all` lists and opens by path, following a link at `moves`
 /// or at a file in it). The folder `moves` is held from the drive down as the app's own
 /// (`cli_guard::own_folder` with VibeSpace's data folder itself as `data`; never made: none is no
@@ -1560,7 +1560,7 @@ fn moves(a: &MovesArgs, s: &Services) -> Result<MovesResult, NotRead> {
     Ok(MovesResult { summary: said.join(" "), moves: rows, moves_total, unreadable, unreadable_total, more })
 }
 
-// ---------- recycle (LOOSEN row 1, 2026-11-26; review SPACEP fixes the same day) ----------
+// ---------- recycle (2026-11-26) ----------
 
 /// Items in one plan at most (the window's selection is a person's; a thousand covers a big one).
 pub const RECYCLE_MAX: usize = 1000;
@@ -1572,7 +1572,7 @@ const PLAN_KEEP_DAYS: u128 = 30;
 const PLAN_CAP: u64 = 8 << 20;
 /// How long `recycle plan` (and again `recycle apply`) spends scanning the folders, in all.
 pub const RECYCLE_SCAN: Duration = Duration::from_secs(100);
-/// How many hex digits of the plan's SHA-256 its id carries (review SPACEP-N-4).
+/// How many hex digits of the plan's SHA-256 its id carries.
 const PLAN_HASH_HEX: usize = 24;
 /// A row's state in a plan: why an item is not in it (the guard's words, then VibeSpace's).
 pub const RECYCLE_STATES: &[&str] = &[
@@ -1843,7 +1843,7 @@ fn drive_root(c: &Checked) -> Option<PathBuf> {
 
 /// A path judged and looked at as the window's Recycle Bin looks at an item, nothing followed. The
 /// path rule first: a path the CALLER typed with the app's known servers (as `scan`), a path READ
-/// FROM A PLAN with no server at all (review SPACEP-N-2: "Scanned lately" is in a file any program
+/// FROM A PLAN with no server at all ("Scanned lately" is in a file any program
 /// can write); then, by its text alone and before anything is opened, its drive must be a fixed
 /// drive of this PC (`GetDriveTypeW` on its root, the drive table: a share, a mapped or other
 /// network drive and a removable one are refused here); then the guard's walk (no link of any kind
@@ -2089,13 +2089,13 @@ fn units_of_path(p: &Path) -> Vec<u16> {
 }
 
 /// `recycle apply <id>`. The plan is read ONCE (capped) and its bytes hashed: the id's hash part
-/// must be the start of their SHA-256 (review SPACEP-N-4: a rewritten file no longer matches the id
+/// must be the start of their SHA-256 (a rewritten file no longer matches the id
 /// the caller holds), and that same buffer is parsed (its format, its base the id's, its age).
 /// Marked applied BEFORE anything is moved (a second apply is refused). The same item twice or one
 /// inside another is left out as in plan. Each item is judged again with no server known and its
-/// drive fixed by text (`look`, review SPACEP-N-2) and compared with what the plan saw (the
+/// drive fixed by text (`look`) and compared with what the plan saw (the
 /// window's `as_seen`); a folder is scanned again and must have the size and counts the plan saw
-/// (else `changed`), and the bin rule is applied to the item's size NOW (review SPACEP-N-1). Then
+/// (else `changed`), and the bin rule is applied to the item's size NOW. Then
 /// the shell with the guard (`shell::recycle_guarded`: each item checked by its file id right
 /// before the shell acts, anything not sent refused) and each item's fate from what the shell
 /// reported for it (`PostDeleteItem`): moved only with its copy made in the bin; removed without
@@ -2307,7 +2307,7 @@ fn recycle(a: &RecycleArgs, s: &Services, journal_off_pc: bool) -> Outcome<Res> 
     }
 }
 
-// ---------- Move to another drive, Move back, Finish, Forget (LOOSEN row 2, 2026-11-30) ----------
+// ---------- Move to another drive, Move back, Finish, Forget (2026-11-30) ----------
 //
 // The window's own engine does every step (`relocate::plan`, `plan_back`, `run::move_planned`,
 // `run::move_back_bound`, `run::recover_with`, `run::forget`), through the window's own journal and
@@ -2856,7 +2856,7 @@ struct Confined<'a> {
 }
 
 /// The folder a move copies (the moved folder; a move back: the copy), opened as itself by its
-/// held parent's handle and held without delete sharing while its files are copied (SPACEP-2: it
+/// held parent's handle and held without delete sharing while its files are copied (it
 /// cannot be renamed or swapped for a link meanwhile). Taken at the step after the journal is
 /// written ("journaled", "back-journaled": after the engine's own plan, which asks whether the
 /// folder may be renamed), proved the plan's folder by its file id (else the copy's folder is
@@ -3046,7 +3046,7 @@ fn odd_tail(name: &std::ffi::OsStr) -> bool {
 /// FILE_DELETE | FILE_READ_ATTRIBUTES, shared every way, FILE_OPEN, as itself.
 const DELETE_ME: guard::OpenIn = guard::OpenIn { access: 0x0001_0000 | 0x80, share: 7, disposition: 1, options: 0, attributes: 0 };
 
-/// The engine's `remove_tree` for the command line (SPACEP-3), BY HANDLE: the folder above walked
+/// The engine's `remove_tree` for the command line, BY HANDLE: the folder above walked
 /// and held, each entry looked at as itself through that handle, a folder walked as itself (no
 /// link at any step) and held while its entries go, each entry opened as itself by its folder's
 /// handle, proved the one listed (file id, kind) and deleted by that handle; a link goes as the
@@ -3064,7 +3064,7 @@ fn remove_tree_held(inner: &dyn crate::relocate::fs::Fs, p: &Path) -> std::io::R
     remove_entry(inner, ph, parent, &e)
 }
 
-/// `remove_tree_held` only while what `p` names is what `is` accepts (L1): the entry opened as
+/// `remove_tree_held` only while what `p` names is what `is` accepts: the entry opened as
 /// itself by its held folder's handle, `is` asked of what that handle says (identity, kind), and
 /// the file id it proved carried into every later step of the removal (each step compares the id
 /// it opens with it). Ok(false): it is not, nothing removed. A name ending in a dot or a space goes
@@ -3137,10 +3137,10 @@ fn remove_dir_held(p: &Path) -> std::io::Result<()> {
 
 /// The folder `name` inside the held folder `h`, opened as itself and held without delete sharing
 /// (traverse and attribute access; others may read and write in it), proved to be the folder of
-/// file id `id` (SPACEP-2). Err: the word.
+/// file id `id`. Err: the word.
 fn hold_inside(h: &Hold, name: &std::ffi::OsStr, id: &crate::relocate::win::Identity) -> Result<std::fs::File, &'static str> {
     // A FAT or exFAT identity is not full (its index in the first eight bytes, as the guard reads
-    // it too): compared as read, never refused for that (M2).
+    // it too): compared as read, never refused for that.
     if id.file == [0; 16] {
         return Err("changed");
     }
@@ -3619,7 +3619,7 @@ fn apply_move(id: &str, s: &Services, b: &Brakes, tell: &(dyn Fn(&crate::relocat
         b.heard(&p);
         tell(&p);
     };
-    // The counts are what the engine found at apply (L2: the window moves what is there at the click).
+    // The counts are what the engine found at apply (the window moves what is there at the click).
     let answer = |kind: &'static str, move_id: Option<String>, outcome: &'static str, (files, bytes): (u64, u64), notes: Vec<String>, error: Option<Failure>| {
         use crate::format::count;
         use core::J;
@@ -3717,7 +3717,7 @@ fn apply_move(id: &str, s: &Services, b: &Brakes, tell: &(dyn Fn(&crate::relocat
     let local = s.local_data.clone();
     let folder = plan.folder.clone();
     let seen = |at: &str| {
-        // Read through the held journal folder by handle (`read_moves`), as every record is (L4).
+        // Read through the held journal folder by handle (`read_moves`), as every record is.
         if at == "journaled"
             && let Ok((records, _)) = read_moves(&local)
             && let Some(r) = records.iter().find(|r| r.phase == Phase::Copying && crate::relocate::same_path(&r.source(), &folder))
@@ -3870,7 +3870,7 @@ fn forget_move(id: &str, s: &Services, deadline: Instant) -> Outcome<Res> {
     let sides = if on_pc { sides_j(&*s.relocate_fs, &rec) } else { J::Arr(Vec::new()) };
     // Whether the copy holds anything the original lacks: then, once the record goes, nothing in
     // VibeSpace points to the only place of it (said, not refused: the window's Forget lets it).
-    // The read stops at the command's `--max` (A2): past it the answer is not known (null) and the
+    // The read stops at the command's `--max`: past it the answer is not known (null) and the
     // record is forgotten anyway, as asked.
     use crate::relocate::run::CopyMore;
     let more = if on_pc { crate::relocate::run::copy_holds_more(&*s.relocate_fs, &rec, &|| Instant::now() >= deadline) } else { CopyMore::NoCopy };
@@ -3952,7 +3952,7 @@ impl RunNow {
         RunNow { id: id.into(), pid: None, pid_started: None, command, plan, move_id, state, stage: "waiting", copied: 0, checked: 0, total: 0, check: None, outcome: None, error: None, ended: false }
     }
 
-    /// The engine's progress into the run's fields: numbers only (F24: no file name in a run file).
+    /// The engine's progress into the run's fields: numbers only (no file name in a run file).
     fn hear(&mut self, p: &crate::relocate::run::Progress) {
         self.stage = if p.against.is_some() {
             "checking"
@@ -4304,7 +4304,7 @@ fn detached(m: &MoveLine, call: &Call, s: &Services) -> Outcome<Res> {
     out
 }
 
-/// A dead copy's run settled (F22, `cli_runs::settle`): the file rewritten `interrupted`; its move is
+/// A dead copy's run settled (`cli_runs::settle`): the file rewritten `interrupted`; its move is
 /// where the window's journal says (moves lists it, finish completes it).
 fn settle_dead(cfg: &crate::cli_runs::Config, host: &RunHost, id: &str) -> Option<crate::cli_runs::Settle> {
     let rewrite = |rf: &crate::cli_runs::RunFile| -> crate::cli_runs::Settled {

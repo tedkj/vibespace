@@ -1,4 +1,4 @@
-//! "Move to another drive and leave a link" (SPEC.md §6): a big folder is copied to another
+//! "Move to another drive and leave a link": a big folder is copied to another
 //! drive, every file checked by hash, and a directory junction left at the old path, so every
 //! program still finds it there. At every moment either the original is whole where it was, or
 //! a complete, checked copy is, with a journal that says how to get back.
@@ -38,15 +38,15 @@ pub struct Env {
     /// Only for the one test on a real removable drive: its refusal is lifted.
     pub allow_removable: bool,
     /// The Windows drive (`C:`): the only one whose `WINDOWS_DRIVE_SYSTEM` folders are Windows'
-    /// own (RIN3-10). None: not known, and no drive's are.
+    /// own. None: not known, and no drive's are.
     pub windows_drive: Option<String>,
 }
 
 /// Windows' own folders at the root of every drive: refused with everything inside them.
 pub const DRIVE_SYSTEM: [&str; 2] = ["$Recycle.Bin", "System Volume Information"];
 /// Windows' own folders at the root of the Windows drive only (the recovery environment, Setup
-/// and its updates, the installer's rollback): on a data drive `E:\Recovery` is the user's own
-/// (RIN3-10).
+/// and its updates, the installer's rollback): on a data drive `E:\Recovery` is the
+/// user's own.
 pub const WINDOWS_DRIVE_SYSTEM: [&str; 7] = ["Recovery", "$WinREAgent", "$WINDOWS.~BT", "$Windows.~WS", "Windows.old", "$SysReset", "Config.Msi"];
 /// Left free on the destination beyond what the copy takes.
 pub const HEADROOM: u64 = 64 << 20;
@@ -329,11 +329,11 @@ pub struct Plan {
     pub from_ident: Identity,
     pub sparse: Vec<String>,
     pub encrypted: Vec<String>,
-    /// The unfinished move a refusal is about (`another_move`): the window leads back to it
-    /// (R-SPACE-MV3-4).
+    /// The unfinished move a refusal is about (`another_move`): the window leads back
+    /// to it.
     pub other_move: Option<Record>,
     /// Where the copy goes as Windows ends up at it (the destination resolved, the name added):
-    /// kept in the journal, so Move back checks the place the plan checked (RIN3-9).
+    /// kept in the journal, so Move back checks the place the plan checked.
     pub to_real: PathBuf,
 }
 
@@ -489,7 +489,7 @@ pub fn plan(fs: &dyn Fs, env: &Env, req: &Request, stop: &dyn Fn() -> bool) -> P
     }
     let resolved = env.resolved_by(fs);
     p.refusals.extend(place_refusals(fs, &resolved, &src, false));
-    // IN-VibeSpace-7, RIN3-9: the copy's place passes the same check a Move back and a recovery
+    // The copy's place passes the same check a Move back and a recovery
     // make (as given and as Windows ends up at it), so no journal names a copy they would
     // refuse. OneDrive is said below, in the destination's own words.
     p.to_real = fs.final_path(&dest).map(|d| d.join(&name)).unwrap_or_else(|_| p.to.clone());
@@ -612,9 +612,9 @@ pub fn plan(fs: &dyn Fs, env: &Env, req: &Request, stop: &dyn Fn() -> bool) -> P
 
 /// A move under way or not finished (a journal other than `except`, not done) that names
 /// `folder` as its folder or as its copy, and that move, in words: a second move of it would
-/// take that move's folder or link from under it (R-SPACE-MV2-1). Known by what it is
+/// take that move's folder or link from under it. Known by what it is
 /// (`ident`: the original and its aside are one folder, the copy and its aside another) as
-/// well as by how it is spelled, so an 8.3 short name does not slip past (R-SPACE-MV4-5).
+/// well as by how it is spelled, so an 8.3 short name does not slip past.
 pub fn another_move(j: &Journal, folder: &Path, ident: Option<&Identity>, except: &str) -> Option<(Record, String)> {
     let (records, _) = j.read_all();
     let open = || records.iter().filter(|r| r.id != except && r.phase != journal::Phase::Done);
@@ -627,7 +627,7 @@ pub fn another_move(j: &Journal, folder: &Path, ident: Option<&Identity>, except
         );
         return Some((r.clone(), why));
     }
-    // The names a move makes beside the folder and the copy (R-SPACE-MV3-6).
+    // The names a move makes beside the folder and the copy.
     open().find(|r| [r.aside(), r.staging(), r.target_aside()].iter().any(|p| same_path(p, folder)) || is(r.staging_ident.as_ref())).map(|r| {
         let why = format!(
             "It is a folder another move made and has not finished ({} to {}): that one is finished, put back or forgotten first",
@@ -667,14 +667,14 @@ impl Env {
 }
 
 /// Why the folder at `real` is never moved, if it is not to be. `dest`: `real` is where a
-/// move's copy would go, said as the destination (RIN3-11: a copy there could never be moved
+/// move's copy would go, said as the destination (a copy there could never be moved
 /// back).
 pub fn system_refusals(r: &Resolved, real: &Path, dest: bool) -> Vec<String> {
     let (it, is) = if dest { ("The destination", "The destination is") } else { ("It", "It is") };
     let never = if dest { "a copy there could never be moved back" } else { "never moved" };
     let mut out = Vec::new();
     // Windows' own folders at a drive's root: some on any drive, the rest on the Windows
-    // drive only (RIN3-10).
+    // drive only.
     let s = real.to_string_lossy();
     if let Some(first) = s.get(3..).and_then(|rest| rest.split('\\').next())
         && s.as_bytes().get(1) == Some(&b':')
@@ -698,7 +698,7 @@ pub fn system_refusals(r: &Resolved, real: &Path, dest: bool) -> Vec<String> {
         }
     }
     // Another account's profile: the folder of profiles, minus this account's own. Directly in
-    // the folder of profiles, it may be no account's (RIN3-11).
+    // the folder of profiles, it may be no account's.
     if let Some(u) = r.users.iter().find(|u| within(real, u) && !same_path(real, u))
         && !r.me.iter().any(|m| within(real, m))
     {
@@ -713,7 +713,7 @@ pub fn system_refusals(r: &Resolved, real: &Path, dest: bool) -> Vec<String> {
     out
 }
 
-/// RIN3-9: a place as given and as Windows ends up at it: the path itself resolved (through a
+/// A place as given and as Windows ends up at it: the path itself resolved (through a
 /// junction, a mount point, an 8.3 name), and its folder resolved with its name added (a path
 /// not made yet, or a link, which leads somewhere else than its own place).
 fn forms(fs: &dyn Fs, p: &Path) -> Vec<PathBuf> {
@@ -727,7 +727,7 @@ fn forms(fs: &dyn Fs, p: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// RIN3-9: the one check of a place the plan, Move back and recovery all make: refused when any
+/// The one check of a place the plan, Move back and recovery all make: refused when any
 /// of its forms is (`forms`). Asks the disk.
 pub fn place_refusals(fs: &dyn Fs, r: &Resolved, p: &Path, dest: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -741,7 +741,7 @@ pub fn place_refusals(fs: &dyn Fs, r: &Resolved, p: &Path, dest: bool) -> Vec<St
     out
 }
 
-/// IN-VibeSpace-7, RIN3-9: what a journal names (the copy and the folder moved) passes the check
+/// What a journal names (the copy and the folder moved) passes the check
 /// a move is planned by, in every form, before any step of a Move back or a recovery: a journal
 /// another program wrote never leads VibeSpace into a system folder. And its copy is where the
 /// plan checked it would be, as Windows ends up at it (a journal from before this check names

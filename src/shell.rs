@@ -175,7 +175,7 @@ pub fn can_recycle(path: &Path) -> Result<(), String> {
 pub enum Bin {
     /// The bin is on, holds up to `max_bytes`, and `used_bytes` of that are taken now
     /// (`SHQueryRecycleBinW` for the drive). An item is kept only while it fits the free room
-    /// (review SPACEP-N-1: the margin, never only the maximum).
+    /// (the margin, never only the maximum).
     Takes { max_bytes: u64, used_bytes: u64 },
     /// "Don't move files to the Recycle Bin": every delete there is for good.
     Off,
@@ -245,7 +245,7 @@ pub fn precheck(paths: &[PathBuf]) -> Result<(), String> {
         // The shell parses paths the Win32 way, which drops a trailing dot or space from every
         // name: such an item (made through `\\?\`) cannot be found, plain or `\\?\`, and one
         // under such a folder is another item to the shell than the one checked through its
-        // exact path (IN-VibeSpace-1). Asked first: it needs no disk.
+        // exact path. Asked first: it needs no disk.
         crate::host::plain_ok(p)?;
         can_recycle(p)?;
     }
@@ -257,7 +257,7 @@ pub fn precheck(paths: &[PathBuf]) -> Result<(), String> {
 pub struct Refusal {
     pub why: String,
     /// Refused before the shell was asked to move anything (a check, starting COM, queuing an
-    /// item): nothing went, so nothing needs reading again (R2-SPACE-4).
+    /// item): nothing went, so nothing needs reading again.
     pub nothing_went: bool,
 }
 
@@ -333,7 +333,7 @@ pub struct Seen {
     pub refused: Option<&'static str>,
     /// `PostDeleteItem`: its result, whether the shell made an item for it (the copy in the
     /// Recycle Bin), and its flags. None: no `PostDeleteItem` for it (refused, or the operation
-    /// stopped). NOTE (review SPACEP-N-1, measured 2026-11-26): `PreDeleteItem` says 0x80 for an
+    /// stopped). NOTE (measured 2026-11-26): `PreDeleteItem` says 0x80 for an
     /// item too big for the bin too, so only this tells a recycle from a delete for good.
     pub post: Option<(HRESULT, bool, u32)>,
 }
@@ -523,7 +523,7 @@ unsafe fn shell_path(item: *mut c_void) -> Option<PathBuf> {
 /// The flags of the command line's Recycle Bin: the window's (`recycle`) without
 /// `FOF_WANTNUKEWARNING`, so the shell never shows its "delete for good?" box to a person who did
 /// not ask (a script waits on no dialog). The sink does NOT stop an item too big for the bin (the
-/// shell says 0x80 for it too, review SPACEP-N-1): the command line refuses such an item before
+/// shell says 0x80 for it too): the command line refuses such an item before
 /// the shell is asked (its current size against the bin's free room), and tells each item's fate
 /// from `PostDeleteItem` (a copy made in the bin, or not: `deleted_for_good`).
 pub fn guarded_flags() -> u32 {
