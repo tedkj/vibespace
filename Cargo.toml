@@ -1,6 +1,6 @@
 [package]
 name = "vibespace"
-version = "0.2.3"
+version = "0.2.4"
 description = "VibeSpace: What is eating your disk, in seconds: every folder sized, the big ones drawn to scale, cleanup to the Recycle Bin."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"
@@ -47,7 +47,7 @@ minisign-verify = "0.3"
 # The command line's shared plumbing (cli_core, cli_guard, cli_runs): one library for every
 # VibeWare app. A path while the library is unpublished; a pinned commit of its repository
 # from the first release that uses it.
-vibeware-cli = { path = "../vibeware-cli" }
+vibeware-cli = { git = "https://github.com/tedkj/vibeware-cli", rev = "a9bdcd9a4a732d18f990930d1c71dce21ea2d20d" }
 # Gdi and Dwm: the window fitted into its monitor's work area at start.
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
@@ -88,7 +88,7 @@ embed-resource = "3.0.12"
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
 png = "0.18"
 # The shared library's helper for this app's own tests (a guard over folders the test names).
-vibeware-cli = { path = "../vibeware-cli", features = ["test-util"] }
+vibeware-cli = { git = "https://github.com/tedkj/vibeware-cli", rev = "a9bdcd9a4a732d18f990930d1c71dce21ea2d20d", features = ["test-util"] }
 # tests/pe.rs starts the exe and check.ps1 in a job object that ends them with the test.
 windows-sys = { version = "0.101", features = ["Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 
