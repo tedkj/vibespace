@@ -123,6 +123,11 @@ impl App {
 
     /// What the context menu offers for the cursor: (Move, Move back).
     pub(super) fn move_offers(&self) -> (bool, bool) {
+        // A portable copy on a stick that cannot be written: the move journal could not be written,
+        // so neither is offered (the chip's tip and the start's toast say why).
+        if matches!(self.mode, crate::portable::Mode::ReadOnly { .. }) {
+            return (false, false);
+        }
         let st = self.st.borrow();
         let busy = st.running.is_some() || st.recycling || st.moving.stage != Stage::Closed || st.moving.busy;
         drop(st);

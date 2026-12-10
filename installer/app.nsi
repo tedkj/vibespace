@@ -401,7 +401,9 @@ Var Lost
 !macroend
 
 ; Settings (%APPDATA%\com.tedkj.vibespace) and local state (%LOCALAPPDATA%\com.tedkj.vibespace)
-; stay: a reinstall finds them where they were.
+; stay: a reinstall finds them where they were. An install on a removable disk, or one with a file
+; named `portable` beside it, runs portable (portable.rs), so its data is in ${NAME}-data beside
+; the exe: it stays too, and the uninstaller says where.
 Section "Uninstall"
   ; The check is the act: each exe and old copy is held (nothing can start it from then on) and
   ; marked for deletion; only when all six are held and marked are the handles closed, which
@@ -492,4 +494,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ${If} ${FileExists} "$INSTDIR\${NAME}-data\*.*"
+    DetailPrint "Your settings and move journal were kept in $INSTDIR\${NAME}-data."
+    MessageBox MB_OK|MB_ICONINFORMATION "${NAME} is uninstalled. Your settings and move journal were kept in $INSTDIR\${NAME}-data. Keep it while you may want to move a folder back with VibeSpace: the journal of moves is in it." /SD IDOK
+  ${EndIf}
 SectionEnd

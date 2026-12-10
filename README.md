@@ -33,13 +33,22 @@ Only what you act on: files you send to the Recycle Bin, and folders you move. I
 Export copies a listing as text or saves the top folders and files as CSV. The app never needs or
 asks for administrator rights.
 
+Run from a USB stick (or with a file named `portable` next to the exe), it keeps its settings, the
+move journal and the command line's plans and runs in `VibeSpace-data` beside the exe instead, and
+a folder scanned on the stick follows the stick to another drive letter. VibeSpace itself then
+writes nothing to the PC's profile or registry, but Windows still records that a program ran
+(Prefetch, recent-programs lists). Each PC the stick visits keeps a journal of its own, so Move back
+works on the PC where the move was made, and another PC never sees those moves. On a stick that
+cannot be written, nothing can be moved, because the move journal needs to be written there.
+
 Uninstalling removes `VibeSpace.exe`, `VibeSpace-cli.exe`, the uninstaller, the licence files, the
 Start menu shortcut, the install folder (by default `%LOCALAPPDATA%\Programs\VibeSpace`) when
 nothing else is left in it, and the Installed apps entry
 (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\VibeSpace`). It leaves your settings in
 `%APPDATA%\com.tedkj.vibespace`, and the move journals and the command line's plans and runs in
 `%LOCALAPPDATA%\com.tedkj.vibespace`. Delete those yourself to remove everything. A folder you
-moved stays where it went, with its link at the old place.
+moved stays where it went, with its link at the old place. A `VibeSpace-data` folder beside the
+exe stays too, and the uninstaller says where it is.
 
 ## What it connects to
 
@@ -235,6 +244,11 @@ Get-FileHash .\VibeSpace_0.2.4_x64-setup.exe
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
 published file. They do not show that it was built from this source.
+
+There is a portable copy too, `VibeSpace_<version>_x64-portable.zip`, on the same release page:
+the same two signed exes with a file named `portable` beside them, and no installer. Unzip it
+anywhere and start `VibeSpace.exe`; it keeps what it saves in `VibeSpace-data` next to the exe.
+It adds no Start menu entry. Its SHA-256 is in `SHA256SUMS.txt` as well.
 
 ## Building from source
 

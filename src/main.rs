@@ -45,8 +45,9 @@ fn hwnd_of(w: &slint::winit_030::winit::window::Window) -> Option<isize> {
 
 fn main() -> Result<(), slint::PlatformError> {
     // DLL hardening, first of all: every DLL loaded from here on comes from
-    // System32, never from the exe's own folder (the per-user install folder, which the user's
-    // own programs can write). The static imports are covered by the link flag
+    // System32, never from the exe's own folder (a USB stick's, which anyone holding it can write,
+    // or the per-user install folder, which the user's own programs can write). The static imports
+    // are covered by the link flag
     // /DEPENDENTLOADFLAG:0x800 (build.rs).
     // SAFETY: a process-wide setting with a valid flag; nothing has been loaded by name yet.
     unsafe {
@@ -70,19 +71,29 @@ fn main() -> Result<(), slint::PlatformError> {
         vibespace::launch::Start::Scan(path, note) => (Some(path), note),
         vibespace::launch::Start::Refused => std::process::exit(2),
     };
+    // Portable (a `portable` file beside the exe, or a removable disk) is decided before any
+    // prefs are read, from the exe's final path.
+    let exe = vibespace::portable::final_path(&std::env::current_exe().unwrap_or_default());
     #[allow(unused_mut)]
-    let mut paths = vibespace::host::paths();
+    let mut mode = vibespace::portable::detect(&exe);
+    #[allow(unused_mut)]
+    let mut paths = match &mode {
+        vibespace::portable::Mode::Installed => vibespace::host::paths(),
+        vibespace::portable::Mode::Portable { dir } | vibespace::portable::Mode::ReadOnly { dir } => vibespace::portable::paths(dir),
+    };
     // Live checks and measurements only: the app's folders in a place of the developer's choosing,
-    // so nothing touches the real profile. Never in a shipped build.
+    // so nothing touches the real profile. It wins over portable. Never in a shipped build.
     #[cfg(feature = "dev-hooks")]
     if let Some(home) = std::env::var_os("VIBESPACE_DEV_HOME").map(std::path::PathBuf::from) {
         paths = vibespace::host::Paths { config: home.join("config"), local_data: home.join("local") };
+        mode = vibespace::portable::Mode::Installed;
     }
     // The probe hands back the value it was asked about, and `main` goes on with that one only: the
     // old binding is gone (`dev_probe`).
     #[cfg(feature = "dev-hooks")]
     let paths = dev_probe(paths);
-    let prefs = vibespace::prefs::Store::new(paths.config.join("prefs.json"));
+    // A portable copy whose folder cannot be written reads its saved settings and writes nothing.
+    let prefs = if matches!(mode, vibespace::portable::Mode::ReadOnly { .. }) { vibespace::prefs::Store::memory_only(paths.config.join("prefs.json")) } else { vibespace::prefs::Store::new(paths.config.join("prefs.json")) };
     let ui = vibespace::window(prefs.clone())?;
 
     // The one place that names the real release-list fetcher (tests/pe.rs checks it): every test
@@ -120,7 +131,9 @@ fn main() -> Result<(), slint::PlatformError> {
             vibespace::shell::pick_folder(hwnd(&ui), None, "Pick where it goes")
         }),
         relocate_fs: Arc::new(vibespace::relocate::fs::Real),
-        relocate_env: Arc::new(vibespace::relocate::Env::system(&paths.local_data, &paths.config)),
+        // A portable copy keeps each PC's moves apart (its MachineGuid): Move back works where the
+        // move was made.
+        relocate_env: Arc::new(vibespace::relocate::Env::system(&paths.local_data, &paths.config).per_pc(mode.portable(), &paths.local_data)),
         save_csv: Box::new(move |name, start| {
             let ui = save_ui.upgrade()?;
             vibespace::shell::save_csv(hwnd(&ui), name, start.as_deref())
@@ -140,6 +153,8 @@ fn main() -> Result<(), slint::PlatformError> {
         inspect: Arc::new(move |installed: &bool| vibespace::trust::inspect_from(started, &vibespace::trust::own_exe(), *installed)),
         fetch,
         release: vibespace::check::Release::this(),
+        exe_drive: vibespace::portable::drive_of(&exe),
+        mode,
     };
     let app = App::new(&ui, deps);
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));

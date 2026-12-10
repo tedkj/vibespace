@@ -100,6 +100,15 @@ impl Env {
         }
     }
 
+    /// A portable copy's journal (`per_pc`): a folder of its own for this PC under `moves`
+    /// (`moves_parts`), so each PC the stick visits sees only its own moves. Installed: as it is.
+    pub fn per_pc(mut self, per_pc: bool, local_data: &Path) -> Env {
+        if per_pc {
+            self.journal = Some(Journal::new(moves_parts(true).iter().fold(local_data.to_path_buf(), |p, s| p.join(s))));
+        }
+        self
+    }
+
     /// Each folder as given and as Windows ends up at it (through a junction, an 8.3 name, a
     /// mapped letter), so neither form slips past. Asks the disk: the plan's thread only.
     fn resolved(fs: &dyn Fs, v: &[PathBuf]) -> Vec<PathBuf> {
@@ -114,6 +123,20 @@ impl Env {
         }
         out
     }
+}
+
+/// The move journal's folder below the app's local data folder, as parts: `moves`, or for a
+/// portable copy `moves\<this PC's MachineGuid>` (`moves\unknown-pc` when Windows does not say).
+/// A record names that PC's volumes, folder ids and accounts, and Move back must stay possible on
+/// the PC where the move was made, so another PC never sees it (VibePrint and VibePath key their
+/// journals the same way).
+pub fn moves_parts(per_pc: bool) -> Vec<String> {
+    let mut v = vec!["moves".to_string()];
+    if per_pc {
+        let g = crate::host::machine_guid();
+        v.push(if g.is_empty() { "unknown-pc".into() } else { g });
+    }
+    v
 }
 
 /// OneDrive's folders: the `OneDrive*` environment variables and each account's `UserFolder`.

@@ -55,6 +55,9 @@ pub struct Store<T> {
     stopped: Arc<AtomicBool>,
     /// Writes that landed (`write_file`), for the tests' exact counts.
     written: Arc<AtomicUsize>,
+    /// A portable copy whose folder cannot be written: the file is read at start, never written
+    /// or set aside; the changes go onto this window's prefs in memory only.
+    memory_only: bool,
 }
 
 /// How long the exit waits for the last prefs writes (`Store::finish`, `controller::close_prefs`).
@@ -72,6 +75,7 @@ impl<T> Clone for Store<T> {
             garbled_new: self.garbled_new.clone(),
             stopped: self.stopped.clone(),
             written: self.written.clone(),
+            memory_only: self.memory_only,
         }
     }
 }
@@ -133,7 +137,18 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + Send + 'static> Store<T
             garbled_new: Default::default(),
             stopped: Default::default(),
             written: Default::default(),
+            memory_only: false,
         }
+    }
+
+    /// A store that reads the saved prefs and never writes (a portable copy on a stick that cannot
+    /// be written): the window works on, and its changes last until it closes.
+    pub fn memory_only(path: PathBuf) -> Store<T> {
+        Store { memory_only: true, ..Store::new(path) }
+    }
+
+    pub fn is_memory_only(&self) -> bool {
+        self.memory_only
     }
 
     pub fn path(&self) -> &Path {
@@ -146,7 +161,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + Send + 'static> Store<T
     pub fn load(&self) -> T {
         let v = match counted_read(&self.path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
-                if std::fs::rename(&self.path, broken_path(&self.path)).is_ok() {
+                if !self.memory_only && std::fs::rename(&self.path, broken_path(&self.path)).is_ok() {
                     self.broken.store(true, Ordering::SeqCst);
                 }
                 T::default()
@@ -254,6 +269,14 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + Send + 'static> Store<T
         }
         let n = lock(&self.changes).len();
         if n == 0 {
+            return;
+        }
+        if self.memory_only {
+            let todo: Vec<Change<T>> = lock(&self.changes).drain(..n).collect();
+            let mut own = lock(&self.own);
+            for f in &todo {
+                f(&mut own);
+            }
             return;
         }
         let base = match counted_read(&self.path) {

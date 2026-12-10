@@ -48,6 +48,29 @@ pub fn wide_path(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// A path Windows handed over as UTF-16 units, kept exactly (a lone surrogate included).
+pub fn path_from_wide(units: &[u16]) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_wide(units))
+}
+
+/// This PC's MachineGuid (a portable copy keeps each PC's move journal apart by it, as VibePrint
+/// keeps its fixes), lower case; empty when it cannot be read.
+pub fn machine_guid() -> String {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW};
+    let key = wide("SOFTWARE\\Microsoft\\Cryptography");
+    let name = wide("MachineGuid");
+    let mut buf = vec![0u16; 64];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: a buffer and its size in bytes; a string only, from the 64-bit view.
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+    if r != 0 {
+        return String::new();
+    }
+    let s = String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1).min(buf.len())]).to_ascii_lowercase();
+    if s.len() <= 40 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') { s } else { String::new() }
+}
+
 /// A known folder, as the window has always fetched it (verified: Windows checks it is there).
 pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;

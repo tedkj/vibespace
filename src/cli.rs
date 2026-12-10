@@ -305,6 +305,12 @@ pub struct Services {
     /// VibeSpace's local data folder (one of `own`), where the move journal is: when it is not on
     /// this PC, `moves` opens nothing and answers `profile_off_pc`.
     pub local_data: PathBuf,
+    /// A portable copy's exe folder, where `VibeSpace-data` is made right before the first write
+    /// (`make_data_root`); None for an installed copy.
+    pub portable: Option<PathBuf>,
+    /// The move journal's folder below `local_data`, as parts (`relocate::moves_parts`: a folder
+    /// per PC for a portable copy).
+    pub moves_parts: Vec<String>,
     /// Whether the companion's token is elevated (`cli_guard::elevation`), for the document;
     /// None when it cannot be read (the document says null).
     pub elevated: Option<bool>,
@@ -349,14 +355,18 @@ pub type SpawnFn = Box<dyn Fn(&[OsString], &Path) -> Result<crate::cli_runs::Pro
 
 impl Services {
     pub fn real() -> Services {
-        let p = folders();
+        let Home { paths: p, portable, also } = folders();
         let (prefs, local) = (p.config.join("prefs.json"), p.local_data.clone());
         let (env_local, env_config) = (p.local_data.clone(), p.config.clone());
+        // A portable copy keeps each PC's moves apart (`relocate::moves_parts`).
+        let per_pc = portable.is_some();
+        let moves_parts = crate::relocate::moves_parts(per_pc);
+        let parts = moves_parts.clone();
         let home = dev_home();
         let relocate_fs = relocate_disk(home.as_deref());
         Services {
             relocate_fs,
-            relocate_env: Box::new(move || crate::relocate::Env::system_by(&env_local, &env_config, &crate::host::known_folder_unverified)),
+            relocate_env: Box::new(move || crate::relocate::Env::system_by(&env_local, &env_config, &crate::host::known_folder_unverified).per_pc(per_pc, &env_local)),
             spawn: Box::new(crate::cli_runs::spawn_detached),
             alive: Box::new(crate::cli_runs::process_alive),
             dev_home_missing: cfg!(feature = "dev-hooks") && home.is_none(),
@@ -366,13 +376,17 @@ impl Services {
             scan: Box::new(scan_bounded),
             write: Box::new(guard::write_output),
             probe: Box::new(guard::probe),
-            own: vec![p.config, p.local_data.clone()],
+            own: [p.config, p.local_data.clone()].into_iter().chain(also).collect(),
             local_data: p.local_data,
             elevated: guard::elevation(),
             protect_system: guard::elevation() != Some(false),
-            remembered: Box::new(move || recent_servers(&prefs)),
+            // A portable copy's list came from every PC the stick visited: its servers widen the path
+            // rule nowhere.
+            remembered: if per_pc { Box::new(Vec::new) } else { Box::new(move || recent_servers(&prefs)) },
             connected: Box::new(guard::session_servers),
-            moves: Box::new(move || read_moves(&local)),
+            moves: Box::new(move || read_moves(&local, &parts)),
+            portable,
+            moves_parts,
             csv_format: Box::new(crate::host::csv_format),
             fixed: Box::new(fixed_root),
             bin: Box::new(crate::shell::bin_of),
@@ -391,20 +405,38 @@ impl Places for Services {
     }
 }
 
+/// The app's folders as the command line takes them: the ones in use (`paths`), a portable
+/// copy's exe folder (where `VibeSpace-data` is made right before the first write), and the other
+/// place the window's folders could be (`also`: the app's own too).
+pub struct Home {
+    pub paths: crate::host::Paths,
+    pub portable: Option<PathBuf>,
+    pub also: Vec<PathBuf>,
+}
+
 /// The app's own folders, as the window has them: its settings and its local data
 /// (`host::paths_unverified`: named without Windows checking them, so a profile redirected to a
 /// share is never contacted to find them; their text is judged where they are used,
-/// `cli_guard::protected_on_pc`, `cli_guard::on_this_pc`), or a dev home's in a dev-hooks build with VIBESPACE_DEV_HOME
-/// set, as the window's `main` takes it. The command line writes nothing there and reads only the
-/// move journal and prefs.json's `recent`.
-pub fn folders() -> crate::host::Paths {
+/// `cli_guard::protected_on_pc`, `cli_guard::on_this_pc`), or a portable copy's beside the exe (a
+/// `portable` file there, or a removable disk, decided from the exe's final path without writing
+/// a probe file, which the window's check does), or a dev home's in a dev-hooks build with
+/// VIBESPACE_DEV_HOME set, as the window's `main` takes it. The command line reads prefs.json's
+/// `recent` and the move journal there, and writes its plans, the move journal and its background
+/// runs.
+pub fn folders() -> Home {
+    let exe = crate::portable::final_path(&std::env::current_exe().unwrap_or_default());
+    let installed = crate::host::paths_unverified();
+    let beside = exe.parent().map(crate::portable::paths);
     #[allow(unused_mut)]
-    let mut p = crate::host::paths_unverified();
+    let mut home = match crate::portable::portable_dir(&exe) {
+        Some(d) => Home { paths: crate::portable::paths(&d), portable: Some(d), also: vec![installed.config, installed.local_data] },
+        None => Home { paths: installed, portable: None, also: beside.map(|b| vec![b.config, b.local_data]).unwrap_or_default() },
+    };
     // Live checks only: a dev home stands in for the profile's folders. Never in a shipped build.
-    if let Some(home) = dev_home() {
-        p = crate::host::Paths { config: home.join("config"), local_data: home.join("local") };
+    if let Some(h) = dev_home() {
+        home = Home { paths: crate::host::Paths { config: h.join("config"), local_data: h.join("local") }, portable: None, also: Vec::new() };
     }
-    p
+    home
 }
 
 /// A dev-hooks build's dev home (VIBESPACE_DEV_HOME); always None in a shipped build.
@@ -647,7 +679,7 @@ pub fn rfc3339(unix: u32) -> Option<String> {
 pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
     // The hooks write into the runs folder (a background copy's refusal, its panic): only one on
     // this PC is handed to them.
-    let local = folders().local_data;
+    let local = folders().paths.local_data;
     if guard::on_this_pc(&local) {
         let _ = LOCAL_DATA.set(local);
     }
@@ -1398,9 +1430,10 @@ pub enum NotRead {
 /// (`open_at`), refused unread when it has another name (a hard link: its bytes are some other
 /// file's too), and read at most MAX_JOURNAL and one byte for the window's own parser to judge.
 /// The folder is held only while this runs.
-pub fn read_moves(local_data: &Path) -> Result<Journals, NotRead> {
+pub fn read_moves(local_data: &Path, parts: &[String]) -> Result<Journals, NotRead> {
     use std::io::Read;
-    let own = match guard::own_folder(local_data, &["moves"], false) {
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let own = match guard::own_folder(local_data, &parts, false) {
         Ok(o) => o,
         Err(WalkRefusal::Missing { .. }) => return Ok((Vec::new(), Vec::new())),
         Err(r) => return Err(NotRead::Refused(r.word(), r.os_error())),
@@ -2287,6 +2320,11 @@ fn recycle(a: &RecycleArgs, s: &Services, journal_off_pc: bool) -> Outcome<Res> 
     }
     if journal_off_pc {
         return Outcome::fail(Failure::refused("VibeSpace's own folder is not on this PC (this user's profile is kept on a server), so no plan can be kept there.", PROFILE_OFF_PC));
+    }
+    if a.step == Step::Plan
+        && let Err(f) = make_data_root(s)
+    {
+        return Outcome::fail(f);
     }
     let plans = match guard::own_folder(&s.local_data, &["plans"], a.step == Step::Plan) {
         Ok(p) => p,
@@ -3203,21 +3241,44 @@ fn opt_path_j(p: Option<&Path>) -> core::J {
 /// (apply, finish, forget); a plan makes nothing, and a missing folder is no move.
 #[allow(clippy::result_large_err)] // core's Failure, handed straight on
 fn move_env(s: &Services, make: bool) -> Result<(crate::relocate::Env, Option<guard::OwnFolder>), Failure> {
-    let held = match guard::own_folder(&s.local_data, &["moves"], make) {
+    if make {
+        make_data_root(s)?;
+    }
+    let parts: Vec<&str> = s.moves_parts.iter().map(String::as_str).collect();
+    let held = match guard::own_folder(&s.local_data, &parts, make) {
         Ok(h) => Some(h),
         Err(WalkRefusal::Missing { .. }) if !make => None,
         Err(r) => return Err(Failure::refused("VibeSpace's move journal folder is not a plain folder of its own on this PC, so nothing was read or written there.", walk_word(r))),
     };
     let env = (s.relocate_env)();
-    if !env.journal.as_ref().is_some_and(|j| crate::relocate::same_path(&j.dir, &s.local_data.join("moves"))) {
+    if !env.journal.as_ref().is_some_and(|j| crate::relocate::same_path(&j.dir, &parts.iter().fold(s.local_data.clone(), |p, x| p.join(x)))) {
         return Err(Failure::new("internal", INTERNAL));
     }
     Ok((env, held))
 }
 
+/// A portable copy's `VibeSpace-data` beside the exe, made right before the first write: the
+/// shared library makes the data folder and the parts below it, not the one above it. One that is
+/// a link (a junction or a symbolic link) is refused: the library would go through a junction
+/// there, and anyone holding the stick could send the writes elsewhere.
+#[allow(clippy::result_large_err)] // core's Failure, handed straight on
+fn make_data_root(s: &Services) -> Result<(), Failure> {
+    let Some(dir) = &s.portable else { return Ok(()) };
+    if let Err(e) = crate::portable::make_data_root(dir) {
+        return Err(Failure::new("io", format!("VibeSpace-data beside the exe could not be made ({}), so nothing was done.", core::os_words(&e))));
+    }
+    if crate::portable::data_root_is_link(dir) {
+        return Err(Failure::refused("VibeSpace-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link"));
+    }
+    Ok(())
+}
+
 /// VibeSpace's move plans folder, held as its own (`make`: by plan only); 30-day prune.
 #[allow(clippy::result_large_err)] // core's Failure, handed straight on
 fn move_plans(s: &Services, make: bool) -> Result<guard::OwnFolder, Failure> {
+    if make {
+        make_data_root(s)?;
+    }
     let plans = guard::own_folder(&s.local_data, &["move-plans"], make).map_err(|r| match r {
         WalkRefusal::Missing { .. } => Failure::new("not_found", "There is no plan with that id: it was never made, or it is more than 30 days old."),
         r => Failure::refused("VibeSpace's move plans folder is not a plain folder of its own on this PC, so nothing was read or written there.", r.word()),
@@ -3715,11 +3776,12 @@ fn apply_move(id: &str, s: &Services, b: &Brakes, tell: &(dyn Fn(&crate::relocat
     // The move's id, once its journal is made (a background run's file names it at once).
     let move_id: Mutex<Option<String>> = Mutex::new(None);
     let local = s.local_data.clone();
+    let parts = s.moves_parts.clone();
     let folder = plan.folder.clone();
     let seen = |at: &str| {
         // Read through the held journal folder by handle (`read_moves`), as every record is.
         if at == "journaled"
-            && let Ok((records, _)) = read_moves(&local)
+            && let Ok((records, _)) = read_moves(&local, &parts)
             && let Some(r) = records.iter().find(|r| r.phase == Phase::Copying && crate::relocate::same_path(&r.source(), &folder))
         {
             learned(&r.id);
@@ -4206,6 +4268,9 @@ fn start_move(m: &MoveLine, call: &Call, s: &Services) -> Outcome<Res> {
         Ok(x) => x,
         Err(f) => return Outcome::fail(f),
     };
+    if let Err(f) = make_data_root(s) {
+        return Outcome::fail(f);
+    }
     let cfg = runs_config(&s.local_data);
     let host = RunHost { s, call };
     let place = call.file("--out").map(|f| f.path.as_path().to_path_buf());

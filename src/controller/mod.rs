@@ -91,7 +91,16 @@ pub struct Deps {
     pub fetch: Fetcher<str, Fetched>,
     /// What the check holds the list to: the app, its version, the list's key, the code signer.
     pub release: Release,
+    /// The drive letter of the exe's final path (None on a share): a portable copy keeps a
+    /// scanned folder on that drive as `?:\...`, so it follows the stick to another letter.
+    pub exe_drive: Option<char>,
+    /// Installed, or portable (settings beside the exe, or in memory on a stick that cannot be
+    /// written).
+    pub mode: crate::portable::Mode,
 }
+
+/// What Windows records of any program it runs: said where portable mode is (the chip's tip).
+const PORTABLE_TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists).";
 
 /// A blocking call the check's worker makes.
 pub type Fetcher<A, R> = Arc<dyn Fn(&A) -> R + Send + Sync>;
@@ -272,6 +281,8 @@ pub struct App {
     prefs_tx: RefCell<Option<Sender<()>>>,
     prefs_thread: RefCell<Option<std::thread::JoinHandle<()>>>,
     prefs_pending: std::cell::Cell<usize>,
+    exe_drive: Option<char>,
+    mode: crate::portable::Mode,
 }
 
 pub fn key_is(text: &str, k: Key) -> bool {
@@ -356,15 +367,27 @@ impl App {
             prefs_tx: RefCell::new(None),
             prefs_thread: RefCell::new(None),
             prefs_pending: std::cell::Cell::new(0),
+            exe_drive: deps.exe_drive,
+            mode: deps.mode,
         });
         app.start_prefs();
         app.wire(ui);
         ui.set_check_rows(ModelRc::from(app.check_rows.clone()));
         ui.set_toasts(ModelRc::from(app.toast_rows.clone()));
         app.show_rows(&Rows::idle());
-        // About's version line. VibeSpace has no portable mode: it is always installed.
+        // About's version line.
         let bits = if cfg!(target_pointer_width = "64") { "64-bit" } else { "32-bit" };
-        ui.set_about_line(SharedString::from(format!("version {} · {bits} · installed for you", crate::VERSION)));
+        let how = if app.mode.portable() { "portable" } else { "installed for you" };
+        ui.set_about_line(SharedString::from(format!("version {} · {bits} · {how}", crate::VERSION)));
+        // The Portable chip and its tip: where the settings and the move journal are, and what
+        // Windows still records.
+        ui.set_portable(app.mode.portable());
+        let data = app.mode.dir().map(|d| d.join(crate::portable::DATA).to_string_lossy().into_owned()).unwrap_or_default();
+        ui.set_portable_tip(SharedString::from(match &app.mode {
+            crate::portable::Mode::Portable { .. } => format!("Settings and the move journal are kept in {data}, the journal apart for each PC, so Move back works on the PC where the move was made. {PORTABLE_TRACE}"),
+            crate::portable::Mode::ReadOnly { .. } => format!("{data} cannot be written: settings are kept until VibeSpace closes, and nothing can be moved to another drive, because the move journal needs to be written there. {PORTABLE_TRACE}"),
+            crate::portable::Mode::Installed => String::new(),
+        }));
         app
     }
 
@@ -379,6 +402,9 @@ impl App {
         self.read_journals();
         self.push_all();
         self.tell_garbled();
+        if matches!(self.mode, crate::portable::Mode::ReadOnly { .. }) {
+            self.toast("Portable, read-only: settings will not be kept, and nothing can be moved to another drive.", ToastKind::Info);
+        }
     }
 
     /// A prefs file that could not be parsed was set aside: at start (the window starts afresh),
@@ -645,7 +671,7 @@ impl App {
             .collect();
         ui.set_drives(ModelRc::new(VecModel::from(rows)));
         ui.set_drives_looking(st.drives_pending > 0);
-        let recent: Vec<RecentRow> = st.prefs.recent.iter().map(|p| RecentRow { path: tree::clean(p).into() }).collect();
+        let recent: Vec<RecentRow> = st.prefs.recent.iter().filter_map(|p| self.resolve_recent(p)).map(|p| RecentRow { path: tree::clean(&p.to_string_lossy()).into() }).collect();
         ui.set_recent(ModelRc::new(VecModel::from(recent)));
     }
 
@@ -657,10 +683,17 @@ impl App {
     }
 
     fn scan_recent(self: &Rc<Self>, i: usize) {
-        let p = self.st.borrow().prefs.recent.get(i).cloned();
+        // The rows the list shows: a kept `?:\...` with no drive letter to stand for is left out.
+        let p = self.st.borrow().prefs.recent.iter().filter_map(|p| self.resolve_recent(p)).nth(i);
         if let Some(p) = p {
-            self.start_scan(Path::new(&p));
+            self.start_scan(&p);
         }
+    }
+
+    /// A folder of `recent` as a path: a portable copy keeps one on its own drive as `?:\...`,
+    /// on the exe's drive now (None when the exe has no drive letter).
+    fn resolve_recent(&self, kept: &str) -> Option<PathBuf> {
+        if self.mode.portable() { crate::portable::resolve_root(kept, self.exe_drive) } else { Some(PathBuf::from(kept)) }
     }
 
     /// Back to the first screen: a scan under way stops, the scan is let go (its memory too).
@@ -979,7 +1012,7 @@ impl App {
                     // Only a root a string can spell exactly: a lossy one would never scan again
                     // (a lone surrogate in a name; as in VibeRename). Such a root is not offered.
                     let path = self.view.borrow().tree.as_ref().and_then(|t| t.read().unwrap().root_path.to_str().map(str::to_string));
-                    if let Some(p) = path {
+                    if let Some(p) = path.map(|p| if self.mode.portable() { crate::portable::keep_root(&p, self.exe_drive) } else { p }) {
                         self.remember(move |pr| {
                             pr.recent.retain(|r| !r.eq_ignore_ascii_case(&p));
                             pr.recent.insert(0, p.clone());
@@ -1276,6 +1309,7 @@ impl App {
                 }
             }
         };
+        let left = if self.mode.portable() && !left.is_empty() { format!("Portable · {left}") } else { left };
         ui.set_status_left(left.into());
         ui.set_status_warn(warn);
         // The selection.
@@ -1314,8 +1348,9 @@ impl App {
         self.st.borrow_mut().check_rx = Some(rx);
         ui.set_checking(true);
         let (inspect, fetch, release) = (self.inspect.clone(), self.fetch.clone(), self.release.clone());
-        // VibeSpace has no portable mode: it is always installed, so the uninstaller is checked too.
-        let installed = true;
+        // Installed: the uninstaller and the command line are checked too. A portable copy has
+        // no uninstaller: its exe alone.
+        let installed = !self.mode.portable();
         std::thread::spawn(move || {
             let local = inspect(&installed);
             // The exe updated or replaced under this one while it ran: nothing to compare.

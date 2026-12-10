@@ -12,6 +12,7 @@ pub mod drives;
 pub mod format;
 pub mod host;
 pub mod launch;
+pub mod portable;
 pub mod prefs;
 pub mod relocate;
 pub mod scan;
