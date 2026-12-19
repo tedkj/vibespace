@@ -398,7 +398,11 @@ impl App {
             note.push_str(&format!(" Left out: {}, which {}.", list_names(&left), online_why(left.len())));
         }
         drop(t);
-        self.st.borrow_mut().confirm = items;
+        {
+            let mut st = self.st.borrow_mut();
+            st.confirm = items;
+            st.confirm_gen = st.tree_gen;
+        }
         ui.set_recycle_what(what.into());
         ui.set_recycle_total(total.into());
         ui.set_recycle_note(note.into());
@@ -417,8 +421,18 @@ impl App {
         if let Some(ui) = self.ui() {
             ui.set_recycle_open(false);
         }
+        if nodes.is_empty() {
+            return;
+        }
+        // The question was about another tree (a folder dropped on the window, or the drives
+        // shown, while it was open): its node numbers mean other items now, so nothing goes.
+        if self.st.borrow().confirm_gen != self.st.borrow().tree_gen {
+            self.toast("Another scan started while you were asked, so nothing was moved to the Recycle Bin", ToastKind::Info);
+            return;
+        }
         let Some(tree) = self.view.borrow().tree.clone() else { return };
-        if nodes.is_empty() || self.st.borrow().running.is_some() {
+        if self.st.borrow().running.is_some() {
+            self.toast("A scan is running, so nothing was moved to the Recycle Bin: try again when it ends", ToastKind::Info);
             return;
         }
         // The shell gets the plain path (it cannot parse the verbatim form); the item is read

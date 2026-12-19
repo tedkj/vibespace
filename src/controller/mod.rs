@@ -216,6 +216,8 @@ struct State {
     stats_stale: bool,
     menu: Vec<Option<Action>>,
     confirm: Vec<u32>,
+    /// The tree `confirm`'s node numbers belong to (`tree_gen` when the question was asked).
+    confirm_gen: u64,
     recycling: bool,
     shell_pending: usize,
     saving: bool,
@@ -322,6 +324,7 @@ impl App {
                 stats_stale: true,
                 menu: Vec::new(),
                 confirm: Vec::new(),
+                confirm_gen: 0,
                 recycling: false,
                 shell_pending: 0,
                 saving: false,
