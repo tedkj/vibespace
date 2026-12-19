@@ -40,6 +40,10 @@ pub struct Env {
     /// The Windows drive (`C:`): the only one whose `WINDOWS_DRIVE_SYSTEM` folders are Windows'
     /// own. None: not known, and no drive's are.
     pub windows_drive: Option<String>,
+    /// A portable copy's journal (`per_pc`): it is on the stick, where whoever holds it can change
+    /// it, so Move back puts the permissions it names on the folder only when they are the ones
+    /// the move gave the copy.
+    pub journal_on_stick: bool,
 }
 
 /// Windows' own folders at the root of every drive: refused with everything inside them.
@@ -97,6 +101,7 @@ impl Env {
             onedrive: norm(onedrive_folders()),
             allow_removable: false,
             windows_drive: crate::host::windows_dir(false).and_then(|w| w.to_str().and_then(|s| s.get(..2)).filter(|d| d.ends_with(':')).map(str::to_string)),
+            journal_on_stick: false,
         }
     }
 
@@ -105,6 +110,7 @@ impl Env {
     pub fn per_pc(mut self, per_pc: bool, local_data: &Path) -> Env {
         if per_pc {
             self.journal = Some(Journal::new(moves_parts(true).iter().fold(local_data.to_path_buf(), |p, s| p.join(s))));
+            self.journal_on_stick = true;
         }
         self
     }

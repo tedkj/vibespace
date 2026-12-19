@@ -1436,6 +1436,20 @@ fn move_back_as(fs: &dyn Fs, env: &Env, rec: &Record, bound: bool, stop: &Atomic
     let beat = Beat::new(progress, plan.bytes);
     let mut rec = rec;
     let (src, target, staging, taside) = (rec.source(), rec.target(), rec.staging(), rec.target_aside());
+    // A portable copy's journal is on the stick, where whoever holds it could write in other
+    // permissions: the ones it names go on the folder only when they are the entries the move gave
+    // the copy (as every journal this PC's moves wrote has them). A copy with no permissions of
+    // its own (a FAT drive), or one they cannot be read from, is as before: nothing to compare.
+    if env.journal_on_stick
+        && let Some(d) = &rec.dacl
+        && let Ok(Some(copy)) = fs.dacl(&target)
+        && !win::same_entries(d, &copy)
+    {
+        return Err(Failed {
+            why: format!("Nothing was moved back: the permissions in its journal are not the ones the move gave {}, so the journal on the stick may have been changed (or the copy's permissions were changed since)", show(&target)),
+            kept: false,
+        });
+    }
     rec.phase = Phase::BackCopying;
     rec.staging_ident = None;
     write(j, &rec).map_err(|e| Failed { why: format!("Nothing was moved back: {e}"), kept: false })?;
