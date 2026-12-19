@@ -678,10 +678,10 @@ pub fn rfc3339(unix: u32) -> Option<String> {
 /// once) and its exit code back, for `main`.
 pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
     // The hooks write into the runs folder (a background copy's refusal, its panic): only one on
-    // this PC is handed to them.
-    let local = folders().paths.local_data;
-    if guard::on_this_pc(&local) {
-        let _ = LOCAL_DATA.set(local);
+    // this PC is handed to them, and never a portable one behind a link (`data_link_refusal`).
+    let home = folders();
+    if guard::on_this_pc(&home.paths.local_data) && !home.portable.as_deref().is_some_and(crate::portable::data_root_is_link) {
+        let _ = LOCAL_DATA.set(home.paths.local_data);
     }
     let code = core::run(&APP, services, |s| execute(args, s));
     // Live checks only: stay a moment, so a late panic asked for (VIBESPACE_DEV_PANIC=late) comes
@@ -714,6 +714,9 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     // Keyed on the folder `moves` and recycle's plans really open (local data): settings kept
     // on a server (Roaming) stop neither.
     let journal_off_pc = off_pc.contains(&s.local_data);
+    // A portable copy whose VibeSpace-data, or its config or local, is a link: the commands that
+    // read or write those folders refuse, as the window goes read-only (checked as each starts).
+    let data_link = s.portable.as_deref().and_then(crate::portable::data_link);
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (pe.rs). Never in a shipped
         // build.
@@ -742,6 +745,7 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         #[cfg(feature = "dev-hooks")]
         _ if std::env::var("VIBESPACE_DEV_PANIC").as_deref() == Ok("body") => panic!("a panic in the body asked for by VIBESPACE_DEV_PANIC"),
         Command::Drives => Outcome::ok(Res::Drives(drives(s))),
+        Command::Moves(_) | Command::Recycle(_) | Command::Move(_) if data_link.is_some() => Outcome::fail(data_link_refusal(data_link.as_deref().unwrap_or(Path::new("")))),
         // The journal's folder is not on this PC: nothing there is opened.
         Command::Moves(_) if journal_off_pc => Outcome::fail(Failure::refused("VibeSpace's own folder is not on this PC (this user's profile is kept on a server), so the move journal was not read.", PROFILE_OFF_PC)),
         Command::Moves(a) => match moves(&a, s) {
@@ -3259,18 +3263,25 @@ fn move_env(s: &Services, make: bool) -> Result<(crate::relocate::Env, Option<gu
 
 /// A portable copy's `VibeSpace-data` beside the exe, made right before the first write: the
 /// shared library makes the data folder and the parts below it, not the one above it. One that is
-/// a link (a junction or a symbolic link) is refused: the library would go through a junction
-/// there, and anyone holding the stick could send the writes elsewhere.
+/// a link (a junction or a symbolic link), or has a link as its `config` or `local`, is refused:
+/// the library would go through a junction there, and anyone holding the stick could send the
+/// writes elsewhere.
 #[allow(clippy::result_large_err)] // core's Failure, handed straight on
 fn make_data_root(s: &Services) -> Result<(), Failure> {
     let Some(dir) = &s.portable else { return Ok(()) };
     if let Err(e) = crate::portable::make_data_root(dir) {
         return Err(Failure::new("io", format!("VibeSpace-data beside the exe could not be made ({}), so nothing was done.", core::os_words(&e))));
     }
-    if crate::portable::data_root_is_link(dir) {
-        return Err(Failure::refused("VibeSpace-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link"));
+    match crate::portable::data_link(dir) {
+        Some(link) => Err(data_link_refusal(&link)),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// The refusal of a command that reads or writes a portable copy's folders when `VibeSpace-data`,
+/// or its `config` or `local`, is a link: `path` names the one that is.
+fn data_link_refusal(link: &Path) -> Failure {
+    Failure::refused("VibeSpace-data beside the exe, or its config or local folder, leads elsewhere through a link (error.path is the link), which the command line never follows, so nothing was read or written there.", "link").with_path(link)
 }
 
 /// VibeSpace's move plans folder, held as its own (`make`: by plan only); 30-day prune.

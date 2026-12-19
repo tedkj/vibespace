@@ -217,7 +217,8 @@ pub fn strip_verbatim(units: &[u16]) -> PathBuf {
 }
 
 /// The mode for an exe at `exe` (its final path). The window's alone: it writes a probe file.
-/// A link at `VibeSpace-data` makes the copy read-only: nothing is written through it.
+/// A link at `VibeSpace-data`, or as its `config` or `local`, makes the copy read-only: nothing is
+/// written through it.
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
     if !(has_marker(&dir) || on_removable(exe)) {
@@ -249,14 +250,23 @@ pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Whether `<dir>\VibeSpace-data` is a link (a junction or a symbolic link). The shared library
-/// takes no link from the data folder down, but this one sits above it, where the library goes
-/// through a junction to a local disk (a profile moved by one works): so the command line refuses
-/// such a link itself, or anyone holding the stick could send its writes into another folder.
+/// Whether `<dir>\VibeSpace-data`, or `config` or `local` right under it, is a link (a junction
+/// or a symbolic link). The shared library takes no link from the data folder down, but
+/// `VibeSpace-data` sits above it, where the library goes through a junction to a local disk (a
+/// profile moved by one works), and the window writes its settings and move journal by plain
+/// paths in `config` and `local`: so the window and the command line refuse such a link
+/// themselves, or anyone holding the stick could send their writes into another folder.
 pub fn data_root_is_link(dir: &Path) -> bool {
+    data_link(dir).is_some()
+}
+
+/// The link `data_root_is_link` found: `<dir>\VibeSpace-data` itself, or its `config` or `local`.
+/// None when all three are plain folders or missing.
+pub fn data_link(dir: &Path) -> Option<PathBuf> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    std::fs::symlink_metadata(dir.join(DATA)).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    let data = dir.join(DATA);
+    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
 }
 
 /// The drive letter a path is on (`C` for `C:\x`), None for a share or anything else.
