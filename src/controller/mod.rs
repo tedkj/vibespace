@@ -99,8 +99,9 @@ pub struct Deps {
     pub mode: crate::portable::Mode,
 }
 
-/// What Windows records of any program it runs: said where portable mode is (the chip's tip).
-const PORTABLE_TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists).";
+/// What Windows records of any program it runs, of its file dialogs, and of Restart Manager,
+/// which a move asks who holds its files: said where portable mode is (the chip's tip).
+const PORTABLE_TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists) and the folders and files its dialogs opened or saved, and Restart Manager, which tells a move who holds a file, leaves a short-lived note in the registry.";
 
 /// A blocking call the check's worker makes.
 pub type Fetcher<A, R> = Arc<dyn Fn(&A) -> R + Send + Sync>;

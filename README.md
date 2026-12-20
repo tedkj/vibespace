@@ -37,9 +37,12 @@ Run from a USB stick (or with a file named `portable` next to the exe), it keeps
 move journal and the command line's plans and runs in `VibeSpace-data` beside the exe instead, and
 a folder scanned on the stick follows the stick to another drive letter. VibeSpace itself then
 writes nothing to the PC's profile or registry, but Windows still records that a program ran
-(Prefetch, recent-programs lists). Each PC the stick visits keeps a journal of its own, so Move back
-works on the PC where the move was made, and another PC never sees those moves. On a stick that
-cannot be written, nothing can be moved, because the move journal needs to be written there.
+(Prefetch, recent-programs lists) and the folders and files its dialogs opened or saved, and
+Restart Manager, which tells a move who holds a file, leaves a short-lived entry under
+`HKCU\Software\Microsoft\RestartManager`. Each PC the stick visits keeps a journal of its own, so
+Move back works on the PC where the move was made, and another PC never sees those moves. On a
+stick that cannot be written, nothing can be moved, because the move journal needs to be written
+there.
 A copy on the drive that holds Windows or your AppData folder is never taken for a stick: only a
 file named `portable` makes it portable.
 
