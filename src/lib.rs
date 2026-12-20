@@ -54,7 +54,7 @@ impl Prefs {
     }
 }
 
-/// Bring the window's toast model to `want` in place, by id (X15RFTP): a toast whose id is gone
+/// Bring the window's toast model to `want` in place, by id: a toast whose id is gone
 /// is removed, one that changed is set, a new one is added at its place. A toast that stays is
 /// never removed and put back, so Slint keeps its element and a screen reader does not read a
 /// standing error out again each time another toast comes or goes.

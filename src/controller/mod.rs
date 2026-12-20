@@ -200,7 +200,6 @@ struct State {
     done: Option<Done>,
     finished_at: u32,
     volume: Volume,
-    /// A rescan that ended with an error (the folder went).
     drives: Vec<(Drive, Option<Info>)>,
     drives_seq: u64,
     drives_pending: usize,
@@ -274,7 +273,7 @@ pub struct App {
     release: Release,
     check_rows: Rc<VecModel<CheckRow>>,
     /// The toasts on screen: one model for the window's life, changed in place by id, so a
-    /// toast that stays keeps its element (a screen reader announces it once, X15RFTP).
+    /// toast that stays keeps its element (a screen reader announces it once).
     toast_rows: Rc<VecModel<ToastItem>>,
     check_timer: Timer,
     ticker: Timer,
