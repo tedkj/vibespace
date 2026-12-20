@@ -1973,15 +1973,17 @@ fn scan_folder(s: &Services, exact: &Path, left: Duration) -> Result<Found, &'st
 }
 
 /// The same item twice, or one inside another (the window's `tops`), by identity and by path:
-/// the indexes to leave out, the inner one each time.
+/// the indexes to leave out, the inner one each time. Identities are compared only where both
+/// are known: a file system without file ids gives every item 0, which says nothing of
+/// sameness, so such items are the same only by path.
 fn nested(items: &[PlanItem]) -> Vec<usize> {
     let key = |p: &Path| p.to_string_lossy().to_lowercase();
+    let known = |x: &PlanItem| x.serial != 0 && x.serial != u64::MAX && x.id != 0 && x.id != u64::MAX;
     let mut out = Vec::new();
     for (i, it) in items.iter().enumerate() {
         let k = key(&it.path);
-        let inner = items.iter().enumerate().any(|(j, o)| {
-            j != i && !out.contains(&j) && ((o.serial == it.serial && o.id == it.id && j < i) || (o.dir && k.starts_with(&format!("{}\\", key(&o.path)))))
-        });
+        let same = |o: &PlanItem| if known(o) && known(it) { o.serial == it.serial && o.id == it.id } else { key(&o.path) == k };
+        let inner = items.iter().enumerate().any(|(j, o)| j != i && !out.contains(&j) && ((same(o) && j < i) || (o.dir && k.starts_with(&format!("{}\\", key(&o.path))))));
         if inner {
             out.push(i);
         }
