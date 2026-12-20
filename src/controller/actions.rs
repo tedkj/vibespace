@@ -240,9 +240,14 @@ impl App {
                 if self.st.borrow().running.is_some() || self.st.borrow().recycling {
                     return;
                 }
-                if let Some(d) = self.cursor_folder() {
-                    self.start_rescan(vec![d]);
+                let Some(d) = self.cursor_folder() else { return };
+                // Listing an online-only folder makes OneDrive fetch it: a scan never lists one,
+                // and neither does a rescan.
+                if let Some(name) = self.with_tree(|t| t.node(d).has(tree::ONLINE).then(|| t.name(d))).flatten() {
+                    self.toast(format!("{name} is online only: in the cloud (OneDrive), not on this PC. VibeSpace does not list it, so OneDrive does not fetch it"), ToastKind::Info);
+                    return;
                 }
+                self.start_rescan(vec![d]);
             }
             Action::Recycle => self.ask_recycle(),
             Action::Move => self.ask_move(),
