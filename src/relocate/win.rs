@@ -951,8 +951,10 @@ unsafe extern "system" fn on_progress(msg: *const windows_sys::Win32::Storage::F
 }
 
 /// Copy one file with `CopyFile2` (attributes, the modified time and alternate streams carried),
-/// never over something that is there. `step` hears the bytes copied so far (`u64::MAX`: no new
-/// count) and says whether to go on; Ok(false): stopped by it (the part is deleted).
+/// never over something that is there, then give the copy the original's creation time
+/// (`CopyFile2` gives it the time of the copy, and the original is removed after a move).
+/// `step` hears the bytes copied so far (`u64::MAX`: no new count) and says whether to go on;
+/// Ok(false): stopped by it (the part is deleted).
 pub fn copy_file(src: &Path, dst: &Path, step: &dyn Fn(u64) -> bool) -> io::Result<bool> {
     use windows_sys::Win32::Storage::FileSystem::*;
     let (s, d) = (verbatim(src), verbatim(dst));
@@ -971,10 +973,34 @@ pub fn copy_file(src: &Path, dst: &Path, step: &dyn Fn(u64) -> bool) -> io::Resu
     };
     let hr = unsafe { CopyFile2(s.as_ptr(), d.as_ptr(), &params) };
     if hr >= 0 {
+        // Best effort, as a folder's attributes: a drive that keeps no creation time still
+        // takes the copy, as it did before.
+        let _ = carry_created(src, dst);
         return Ok(true);
     }
     let code = if (hr as u32 & 0xFFFF_0000) == 0x8007_0000 { (hr as u32 & 0xFFFF) as i32 } else { hr };
     if code == ERROR_REQUEST_ABORTED { Ok(false) } else { Err(io::Error::from_raw_os_error(code)) }
+}
+
+/// Give a copied file its original's creation time, and nothing else.
+fn carry_created(src: &Path, dst: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, SetFileInformationByHandle};
+    let s = open(src, 0x80 /* FILE_READ_ATTRIBUTES */, SHARE_ALL, BACKUP | OPEN_REPARSE)?;
+    let d = open(dst, 0x100 /* FILE_WRITE_ATTRIBUTES */, SHARE_ALL, BACKUP | OPEN_REPARSE)?;
+    // SAFETY: both handles are open for the whole block, and each FILE_BASIC_INFO is a plain
+    // struct passed with its own size.
+    unsafe {
+        let mut b: FILE_BASIC_INFO = std::mem::zeroed();
+        if GetFileInformationByHandleEx(s.0, FileBasicInfo, (&mut b as *mut FILE_BASIC_INFO).cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Zero leaves a field as it is: only the creation time is set.
+        let set = FILE_BASIC_INFO { CreationTime: b.CreationTime, ..std::mem::zeroed() };
+        if SetFileInformationByHandle(d.0, FileBasicInfo, (&set as *const FILE_BASIC_INFO).cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 pub type Digest = [u8; 32];
