@@ -213,8 +213,8 @@ pub fn list(path: &[u16], cancel: &AtomicBool, mode: &Mode) -> Listing {
         let ok = unsafe { GetFileInformationByHandleEx(h, class, buf.as_mut_ptr().cast(), BUF as u32) } != 0;
         if !ok {
             let e = unsafe { GetLastError() };
-            if e == 18 {
-                break; // ERROR_NO_MORE_FILES
+            if end_of_listing(e, first) {
+                break;
             }
             // A file system without the extended class (FAT, some shares): the older one,
             // remembered once it works (a handle that is no folder at all fails both).
@@ -236,6 +236,13 @@ pub fn list(path: &[u16], cancel: &AtomicBool, mode: &Mode) -> Listing {
     unsafe { CloseHandle(h) };
     true_sizes(path, &mut out);
     out
+}
+
+/// Whether a failed query of a folder is the end of its listing: no more entries
+/// (ERROR_NO_MORE_FILES), or none at all on the first query (ERROR_FILE_NOT_FOUND). A drive's
+/// root has no `.` and `..`, so an empty one answers its first query that way.
+fn end_of_listing(e: u32, first: bool) -> bool {
+    e == 18 || (first && e == 2)
 }
 
 /// A file the listing says takes no room although it is bigger than any file NTFS keeps inside
