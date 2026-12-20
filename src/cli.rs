@@ -977,10 +977,10 @@ fn note(t: &Tree, n: u32) -> Option<&'static str> {
     Some(crate::controller::tag(t, n, false).0).filter(|w| !w.is_empty())
 }
 
-/// A folder nothing is known of (no access, not read, online only and not listed): its size and
-/// counts are unknown, not 0 (the window shows a dash).
+/// A folder nothing is known of (no access, could not be read, not read, online only and not
+/// listed): its size and counts are unknown, not 0 (the window shows a dash).
 fn unknown(t: &Tree, n: u32) -> bool {
-    t.node(n).flags & (tree::NO_ACCESS | tree::PENDING | tree::ONLINE) != 0 && !t.has_children(n)
+    t.node(n).flags & (tree::NO_ACCESS | tree::PENDING | tree::ONLINE | tree::UNREADABLE) != 0 && !t.has_children(n)
 }
 
 /// A scan path that is not scanned: the error's code, its fixed sentence (a refusal's is core's,

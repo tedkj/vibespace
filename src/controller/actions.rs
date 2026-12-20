@@ -713,7 +713,7 @@ pub fn listing(t: &Tree, d: u32, m: Metric) -> String {
         let (f, _) = t.counts(c);
         let name = if x.is_dir() { format!("{}\\{}", t.name(c), note(x)) } else { t.name(c) };
         // A folder nothing is known of has no size: a dash, never a made-up 0 (as the tree).
-        let unknown = x.is_dir() && x.flags & (tree::NO_ACCESS | tree::PENDING) != 0 && !t.has_children(c);
+        let unknown = x.is_dir() && x.flags & (tree::NO_ACCESS | tree::UNREADABLE | tree::PENDING | tree::ONLINE) != 0 && !t.has_children(c);
         let size = |v: u64| if unknown { "—".to_string() } else { format::bytes(v) };
         let share = if unknown { "—".to_string() } else { format::pct(x.value(m), whole) };
         let files = if x.is_dir() && !unknown { format::count(f) } else { String::new() };

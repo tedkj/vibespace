@@ -112,8 +112,9 @@ pub fn tree_row(t: &Tree, v: &View, n: u32, depth: u16) -> TreeRow {
     let is_dir = x.is_dir();
     let (tg, level) = tag(t, n, v.scanning);
     let name = if n == 0 && !v.root_label.is_empty() { v.root_label.clone() } else { t.name(n) };
-    // A folder not read (no access, cancelled before it) has no known size: a dash, not a 0.
-    let unknown = is_dir && x.flags & (tree::NO_ACCESS | tree::PENDING) != 0 && !t.has_children(n) && !(v.scanning && x.has(tree::PENDING));
+    // A folder not read (no access, could not be read, cancelled before it, online only) has no
+    // known size: a dash, not a 0.
+    let unknown = is_dir && x.flags & (tree::NO_ACCESS | tree::UNREADABLE | tree::PENDING | tree::ONLINE) != 0 && !t.has_children(n) && !(v.scanning && x.has(tree::PENDING));
     let counted = is_dir && !x.has(tree::LINK) && !unknown;
     let size = if unknown { "—".to_string() } else { format::bytes(value) };
     let pct = if x.parent == NONE { "100 %".to_string() } else { format::pct(value, parent) };
