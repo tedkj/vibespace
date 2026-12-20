@@ -388,7 +388,11 @@ impl App {
         let data = app.mode.dir().map(|d| d.join(crate::portable::DATA).to_string_lossy().into_owned()).unwrap_or_default();
         ui.set_portable_tip(SharedString::from(match &app.mode {
             crate::portable::Mode::Portable { .. } => format!("Settings and the move journal are kept in {data}, the journal apart for each PC, so Move back works on the PC where the move was made. {PORTABLE_TRACE}"),
-            crate::portable::Mode::ReadOnly { .. } => format!("{data} cannot be written: settings are kept until VibeSpace closes, and nothing can be moved to another drive, because the move journal needs to be written there. {PORTABLE_TRACE}"),
+            // A link is named as the reason: the folder itself may well be writable.
+            crate::portable::Mode::ReadOnly { link, .. } => {
+                let why = link.as_ref().map_or_else(|| format!("{data} cannot be written"), |l| format!("{} is a link to another place, which this copy cannot use", l.display()));
+                format!("{why}: settings are kept until VibeSpace closes, and nothing can be moved to another drive, because the move journal needs to be written there. {PORTABLE_TRACE}")
+            }
             crate::portable::Mode::Installed => String::new(),
         }));
         app
