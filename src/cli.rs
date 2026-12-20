@@ -484,6 +484,18 @@ pub fn recent_servers(prefs: &Path) -> Vec<String> {
 /// alone (`cli_core::off_pc_refusal`).
 pub use crate::cli_core::PROFILE_OFF_PC;
 
+/// The refusal for a command whose own folder is not on this PC, ending with what was not done
+/// (`then`). A portable copy's folder is VibeSpace-data beside the exe, so there the reason is
+/// where the copy runs from, not where the profile is kept.
+fn own_off_pc(s: &Services, then: &str) -> Failure {
+    let why = if s.portable.is_some() {
+        "VibeSpace-data is not on this PC (this portable copy runs from a network share)"
+    } else {
+        "VibeSpace's own folder is not on this PC (this user's profile is kept on a server)"
+    };
+    Failure::refused(format!("{why}, so {then}."), PROFILE_OFF_PC)
+}
+
 /// A scan of `root` with the window's scanner, stopped at `max` through its own cancel flag: what
 /// it counted by then comes back with `cancelled` set (the scanner's word: it stopped with
 /// folders still to read). A scan that ends by itself as the time runs out is complete. When even
@@ -747,7 +759,7 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         Command::Drives => Outcome::ok(Res::Drives(drives(s))),
         Command::Moves(_) | Command::Recycle(_) | Command::Move(_) if data_link.is_some() => Outcome::fail(data_link_refusal(data_link.as_deref().unwrap_or(Path::new("")))),
         // The journal's folder is not on this PC: nothing there is opened.
-        Command::Moves(_) if journal_off_pc => Outcome::fail(Failure::refused("VibeSpace's own folder is not on this PC (this user's profile is kept on a server), so the move journal was not read.", PROFILE_OFF_PC)),
+        Command::Moves(_) if journal_off_pc => Outcome::fail(own_off_pc(s, "the move journal was not read")),
         Command::Moves(a) => match moves(&a, s) {
             Ok(r) => Outcome::ok(Res::Moves(r)),
             Err(n) => Outcome::fail(not_read(n)),
@@ -2327,7 +2339,7 @@ fn recycle(a: &RecycleArgs, s: &Services, journal_off_pc: bool) -> Outcome<Res> 
         return Outcome::fail(Failure::refused("recycle runs from an ordinary shell only: the window moves things to the Recycle Bin with the person's own rights, and this shell is elevated (or its rights cannot be read).", "elevated"));
     }
     if journal_off_pc {
-        return Outcome::fail(Failure::refused("VibeSpace's own folder is not on this PC (this user's profile is kept on a server), so no plan can be kept there.", PROFILE_OFF_PC));
+        return Outcome::fail(own_off_pc(s, "no plan can be kept there"));
     }
     if a.step == Step::Plan
         && let Err(f) = make_data_root(s)
@@ -4508,7 +4520,7 @@ fn moving(m: MoveLine, call: &Call, s: &Services, journal_off_pc: bool) -> Outco
         return Outcome::fail(Failure::refused("This is a test build started without its dev home, so it does not move anything or keep runs.", "dev_home"));
     }
     if journal_off_pc {
-        return Outcome::fail(Failure::refused("VibeSpace's own folder is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", PROFILE_OFF_PC));
+        return Outcome::fail(own_off_pc(s, "nothing was read or written there"));
     }
     match &m {
         MoveLine::Status(arg) => return status_move(arg, call, s),
