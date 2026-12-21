@@ -2655,7 +2655,7 @@ const STOP: Cmd = Cmd {
 
 const RUNS: Cmd = Cmd {
     purpose: "List the background applies and finishes, newest first.",
-    result: "summary, runs [ { id, file, state, stale, quiet_ms, command, plan, move_id, progress, outcome, summary } ], runs_total, skipped (run files that could not be read), more. A run whose process is gone is marked interrupted as it is listed. Run files go 30 days after they were made.",
+    result: "summary, runs [ { id, file, state, stale, quiet_ms, command, plan, move_id, progress, outcome, summary } ], runs_total, cut (true when the runs folder held more entries than one listing reads: runs_total is then only the runs among those read, at least that many), skipped (run files that could not be read), more. A run whose process is gone is marked interrupted as it is listed. Run files go 30 days after they were made.",
     ..core::RUNS
 };
 
@@ -4503,10 +4503,37 @@ fn runs_move(limit: usize, call: &Call, s: &Services) -> Outcome<Res> {
     match listing {
         Ok(l) => {
             let going = l.rows.iter().filter(|r| matches!(r.get("state").and_then(J::as_str), Some("waiting" | "running")) && r.get("stale") == Some(&J::Bool(false))).count();
-            Outcome::ok(Res::J(core::runs_result(&APP, l.total, l.skipped, going, l.more, l.rows)))
+            Outcome::ok(Res::J(runs_result(l, going)))
         }
         Err(f) => Outcome::fail(f),
     }
+}
+
+/// `runs`' result: the family's (`core::runs_result`) with `cut` beside `runs_total`. A listing
+/// that was cut (the runs folder held more entries than one listing reads) saw only some of the
+/// runs: its total is at least that many and the runs it did not read may be newer, so its summary
+/// claims neither "no runs", an exact count nor "the newest".
+fn runs_result(l: crate::cli_runs::Listing<core::J>, going: usize) -> core::J {
+    use core::J;
+    let (total, skipped, more, cut, listed) = (l.total, l.skipped, l.more, l.cut, l.rows.len());
+    let runs = total.saturating_sub(skipped);
+    let summary = if cut {
+        let t = APP.title;
+        let skipped_text = match skipped {
+            0 => String::new(),
+            1 => format!(", 1 file skipped (not a {t} run file)"),
+            k => format!(", {k} files skipped (not {t} run files)"),
+        };
+        let s = if runs == 1 { "" } else { "s" };
+        match (runs, listed) {
+            (0, _) => format!("None of the entries read is a run{skipped_text}; the runs folder holds more entries than one listing reads, so there may be runs it did not read."),
+            (n, 0) => format!("At least {n} run{s}, none listed{skipped_text}; the runs folder holds more entries than one listing reads."),
+            (n, l) => format!("At least {n} run{s}; the runs folder holds more entries than one listing reads, so the {l} listed may not be the newest, {going} of them going on{skipped_text}."),
+        }
+    } else {
+        core::runs_summary(&APP, total, skipped, listed, going)
+    };
+    J::result(summary, vec![("runs", J::Arr(l.rows)), ("runs_total", J::from(runs)), ("cut", J::from(cut)), ("more", J::from(more)), ("skipped", J::from(skipped))])
 }
 
 /// A move command: refused in a dev-hooks build without its dev home (it would work in the real
