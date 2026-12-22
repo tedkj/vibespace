@@ -253,7 +253,8 @@ pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Whether `<dir>\VibeSpace-data`, or `config` or `local` right under it, is a link (a junction
-/// or a symbolic link). The shared library takes no link from the data folder down, but
+/// or a symbolic link; a folder OneDrive keeps is not one, though Windows marks it in a similar
+/// way). The shared library takes no link from the data folder down, but
 /// `VibeSpace-data` sits above it, where the library goes through a junction to a local disk (a
 /// profile moved by one works), and the window writes its settings and move journal by plain
 /// paths in `config` and `local`: so the window and the command line refuse such a link
@@ -265,10 +266,8 @@ pub fn data_root_is_link(dir: &Path) -> bool {
 /// The link `data_root_is_link` found: `<dir>\VibeSpace-data` itself, or its `config` or `local`.
 /// None when all three are plain folders or missing.
 pub fn data_link(dir: &Path) -> Option<PathBuf> {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let data = dir.join(DATA);
-    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
+    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
 }
 
 /// The drive letter a path is on (`C` for `C:\x`), None for a share or anything else.
