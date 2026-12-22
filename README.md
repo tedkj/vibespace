@@ -134,7 +134,8 @@ removable, network or mapped drive has no Recycle Bin). Windows itself would del
 good, without asking, when the bin cannot take it, so `recycle` refuses such an item before Windows
 is asked: the bin switched off on that drive or its settings unreadable, or the item (with the
 others going to the same bin) bigger than the room left in that bin (empty the bin first; Windows
-would instead delete the bin's oldest items for good to make room). At apply every folder is
+would instead delete the bin's oldest items for good to make room; a file with several names in a
+folder, hard links, counts there once for each name). At apply every folder is
 scanned again and its size now is what counts; one that changed since the plan is left where it
 is. A file put into a folder in the instant between that scan and Windows' move goes to the bin
 with it, unreported; if that makes the folder bigger than the room left in the bin, Windows

@@ -1672,7 +1672,7 @@ const RECYCLE: Cmd = Cmd {
     examples: &["recycle plan D:\\Downloads\\old.iso \"D:\\Videos\\2019\"", "recycle apply 001764000000000-01234-0123456789abcdef01234567", "recycle history --limit 10"],
     result: "plan: summary (counts and sizes in plain words, never a name), plan_id (it carries a check of the saved plan: apply refuses a plan file that is not byte for byte the one it names), expires (local time with its offset: apply refuses the plan after it), ready (true when at least one item can go), items [ { path, kind (file or folder), bytes, on_disk_bytes, files, folders, synced, unread_folders } ], items_total, refused [ { path, state } ] (not in the plan, with why: state_values), refused_total, totals { items, bytes, on_disk_bytes, files, folders }, synced (items kept in step with the cloud: deleting them here deletes them from the cloud and every other device too, as the window warns), unread_folders (folders inside whose contents the scanner could not read: the totals may be low), more. apply: summary (an item deleted for good is said first), plan_id, items [ { path, fate, state } ] (fate of fate_values; state: the guard's or VibeSpace's word beside not_checked), moved, moved_bytes (what the Recycle Bin rule counted for the items moved: a file's size, a folder's size or size on disk, whichever is larger; not what the drive gets back), deleted_for_good, history_saved (false: the outcome could not be kept for history), more. history: summary, applies [ { plan_id, state (done, or interrupted: applied but no outcome was kept), at, moved, not_moved, moved_bytes } ], applies_total, more. on_disk_bytes is null for a file (the folder scan counts it). A path is the item's exact path as found on disk.",
     notes: &[
-        "Everything goes to this user's Recycle Bin on the item's own drive, where it can be put back from, and the space comes back once the bin is emptied, as in the window. Only fixed drives of this PC, judged by the path's text before anything is opened (a removable, network or mapped drive has no Recycle Bin: no_recycle_bin). Windows itself would delete an item for good, without asking, when the bin cannot take it; so an item is refused before Windows is asked when the bin is switched off on that drive or its settings cannot be read (would_delete_for_good), or when the item (with the others going to the same bin) is bigger than the room left in that bin (no_room_in_bin: empty the bin first). That is stricter than Windows, which makes room by deleting the oldest items in the bin for good; VibeSpace never lets older items go to make room. At apply each folder is scanned again and its size now is what counts. Online-only items (OneDrive files that are not on this PC), and folders holding one, are left out (online_only), as the window leaves them out.",
+        "Everything goes to this user's Recycle Bin on the item's own drive, where it can be put back from, and the space comes back once the bin is emptied, as in the window. Only fixed drives of this PC, judged by the path's text before anything is opened (a removable, network or mapped drive has no Recycle Bin: no_recycle_bin). Windows itself would delete an item for good, without asking, when the bin cannot take it; so an item is refused before Windows is asked when the bin is switched off on that drive or its settings cannot be read (would_delete_for_good), or when the item (with the others going to the same bin) is bigger than the room left in that bin (no_room_in_bin: empty the bin first; a file with several names in a folder, hard links, counts there once for each name, though the totals shown count it once). That is stricter than Windows, which makes room by deleting the oldest items in the bin for good; VibeSpace never lets older items go to make room. At apply each folder is scanned again and its size now is what counts. Online-only items (OneDrive files that are not on this PC), and folders holding one, are left out (online_only), as the window leaves them out.",
         "apply moves an item only while it is still the one the plan saw (the same drive and file id, the same time and size for a file, the same size and counts for a folder): one that changed is left (changed), one deleted meanwhile is already_gone. Right before Windows acts on each item it is checked once more by its file id; an item Windows offers that is not one of those sent is refused (not_sent). Between a folder's scan at apply and Windows' move there is an instant nothing can close: a file put into the folder then goes to the Recycle Bin with the folder, unreported. If that makes the folder bigger than the room left in its bin but still not bigger than the whole bin, Windows deletes older items in that bin for good to make room, and that is not reported; only a folder bigger than the whole bin is itself deleted for good (deleted_for_good). What happened is what Windows reports for each item: moved when it made the item's copy in the Recycle Bin; deleted_for_good when it removed the item without one (ok false, said first: with the checks above it happens only in that instant, and is reported when it does). A plan is applied once. There is no undo command: the Recycle Bin is the undo, as in the window. Links and junctions are never followed and are not moved (link); a name ending in a dot or a space cannot be reached by Windows' shell (odd_name).",
         "From an elevated shell recycle refuses (elevated): the window moves things to the Recycle Bin with the person's own rights, and a plan file in VibeSpace's own folder could be written by any program of the account. Run it from an ordinary shell.",
     ],
@@ -1928,7 +1928,7 @@ fn look(text: &Path, s: &Services, cwd: &Path, from_plan: bool) -> Result<Look, 
     Ok(Look { exact, plain, root, now })
 }
 
-/// The Recycle Bin rule for an item of `bytes` (the larger of its size and its size on disk) on
+/// The Recycle Bin rule for an item of `bytes` (a file's size, a folder's `Found::in_bin`) on
 /// the drive `root`: kept only while it fits the room left in that bin less a margin, counting what
 /// this run already gives the same bin (`taken`); Err with the word otherwise (switched off or
 /// unknown settings: `would_delete_for_good`; too big for the room: `no_room_in_bin`).
@@ -1958,6 +1958,9 @@ struct Found {
     online: bool,
     synced: bool,
     unread: u64,
+    /// What the bin rule counts: the larger of its size and its size on disk with a hard-linked
+    /// file counted for every name of it here, as each name is an item to the Recycle Bin.
+    in_bin: u64,
 }
 
 /// What the window's scanner finds in a folder now, within `left`: its size, size on disk, files,
@@ -1981,7 +1984,12 @@ fn scan_folder(s: &Services, exact: &Path, left: Duration) -> Result<Found, &'st
     let synced = under.iter().any(|&x| t.node(x).has(tree::CLOUD));
     let unread = under.iter().filter(|&&x| t.node(x).is_dir() && t.node(x).has(tree::NO_ACCESS | tree::UNREADABLE | tree::PENDING)).count() as u64;
     let (files, folders) = t.counts(0);
-    Ok(Found { size: t.node(0).size, alloc: t.node(0).alloc, files, folders, online, synced, unread })
+    // The scan gives the size to one name; its other names show 0.
+    let (names_size, names_alloc) = under.iter().map(|&x| t.node(x)).filter(|n| !n.is_dir() && !n.has(tree::HARDLINK)).fold((0u64, 0u64), |a, n| {
+        let names = u64::from(t.names_of(n.id));
+        (a.0.saturating_add(n.size.saturating_mul(names)), a.1.saturating_add(n.alloc.saturating_mul(names)))
+    });
+    Ok(Found { size: t.node(0).size, alloc: t.node(0).alloc, files, folders, online, synced, unread, in_bin: names_size.max(names_alloc) })
 }
 
 /// The same item twice, or one inside another (the window's `tops`), by identity and by path:
@@ -2012,7 +2020,7 @@ fn recycle_plan(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Outc
     let cwd = std::env::current_dir().unwrap_or_default();
     let started = Instant::now();
     let roots: Vec<PathBuf> = (s.onedrive)().iter().map(|r| crate::scan::normalize(r)).collect();
-    let mut items: Vec<(PlanItem, PathBuf)> = Vec::new();
+    let mut items: Vec<(PlanItem, PathBuf, u64)> = Vec::new();
     let mut refused: Vec<(PathBuf, &'static str)> = Vec::new();
     for t in &a.targets {
         let given = PathBuf::from(t);
@@ -2024,6 +2032,7 @@ fn recycle_plan(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Outc
             }
         };
         let mut it = PlanItem { path: l.exact.clone(), dir: l.now.dir, serial: l.now.serial, id: l.now.id, modified: l.now.modified, size: l.now.size, alloc: None, files: 1, folders: 0, synced: in_cloud(&l.plain, &roots), unread_folders: 0 };
+        let mut in_bin = it.size;
         if l.now.dir {
             match scan_folder(s, &l.exact, RECYCLE_SCAN.saturating_sub(started.elapsed())) {
                 Err(w) => {
@@ -2037,18 +2046,19 @@ fn recycle_plan(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Outc
                 Ok(f) => {
                     (it.size, it.alloc, it.files, it.folders, it.unread_folders) = (f.size, Some(f.alloc), f.files, f.folders, f.unread);
                     it.synced |= f.synced;
+                    in_bin = f.in_bin;
                 }
             }
         }
-        items.push((it, l.root));
+        items.push((it, l.root, in_bin));
     }
     let leave = nested(&items.iter().map(|x| x.0.clone()).collect::<Vec<_>>());
     let mut kept: Vec<PlanItem> = Vec::new();
     let mut taken = std::collections::HashMap::new();
-    for (i, (it, root)) in items.into_iter().enumerate() {
+    for (i, (it, root, in_bin)) in items.into_iter().enumerate() {
         if leave.contains(&i) {
             refused.push((it.path, "inside_another"));
-        } else if let Err(w) = bin_keeps(s, &root, it.size.max(it.alloc.unwrap_or(0)), &mut taken) {
+        } else if let Err(w) = bin_keeps(s, &root, in_bin, &mut taken) {
             refused.push((it.path, w));
         } else {
             kept.push(it);
@@ -2212,7 +2222,7 @@ fn recycle_apply(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Out
         }
         // A folder as it is now: scanned again; grown, shrunk or holding an online-only item since
         // the plan is changed, never sent.
-        let bytes = if it.dir {
+        let (bytes, in_bin) = if it.dir {
             match scan_folder(s, &l.exact, RECYCLE_SCAN.saturating_sub(started.elapsed())) {
                 Err(w) => {
                     fates[i] = ("not_checked", Some(w));
@@ -2223,13 +2233,13 @@ fn recycle_apply(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Out
                         fates[i] = ("changed", None);
                         continue;
                     }
-                    f.size.max(f.alloc)
+                    (f.size.max(f.alloc), f.in_bin)
                 }
             }
         } else {
-            n.size
+            (n.size, n.size)
         };
-        if let Err(w) = bin_keeps(s, &l.root, bytes, &mut taken) {
+        if let Err(w) = bin_keeps(s, &l.root, in_bin, &mut taken) {
             fates[i] = (w, None);
             continue;
         }
