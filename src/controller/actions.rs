@@ -385,8 +385,9 @@ impl App {
                 if unread == 1 { "it" } else { "them" }
             ));
         }
-        // What the bin cannot take is not promised back.
-        let lost = match self.shell.bin(&t.path(items[0])) {
+        // What the bin cannot take is not promised back. Asked of the scanned folder: all in it is
+        // on its drive, while the path of a link would answer for the drive the link leads to.
+        let lost = match self.shell.bin(&t.path(0)) {
             crate::shell::Bin::Off => Some(format!("The Recycle Bin is switched off for this drive: Windows deletes {} for good, so nothing can be put back.", if items.len() == 1 { "this" } else { "these" })),
             crate::shell::Bin::Takes { max_bytes, .. } if items.iter().any(|&n| t.node(n).size.max(t.node(n).alloc) > max_bytes) => {
                 Some(format!("{} too big for this drive's Recycle Bin: Windows asks you, and if you say yes it is deleted for good.", if items.len() == 1 { "This is" } else { "Some of this is" }))
