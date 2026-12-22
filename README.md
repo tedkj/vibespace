@@ -132,8 +132,8 @@ for a move.
 `recycle` works on fixed drives of this PC only (judged from the path before anything is opened; a
 removable, network or mapped drive has no Recycle Bin). Windows itself would delete an item for
 good, without asking, when the bin cannot take it, so `recycle` refuses such an item before Windows
-is asked: the bin switched off on that drive or its settings unreadable, or the item (with the
-others going to the same bin) bigger than the room left in that bin (empty the bin first; Windows
+is asked: the bin switched off (on that drive, or by a policy) or its settings unreadable, or the
+item (with the others going to the same bin) bigger than the room left in that bin (empty the bin first; Windows
 would instead delete the bin's oldest items for good to make room; a file with several names in a
 folder, hard links, counts there once for each name). At apply every folder is
 scanned again and its size now is what counts; one that changed since the plan is left where it

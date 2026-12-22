@@ -177,16 +177,38 @@ pub enum Bin {
     /// (`SHQueryRecycleBinW` for the drive). An item is kept only while it fits the free room
     /// (the margin, never only the maximum).
     Takes { max_bytes: u64, used_bytes: u64 },
-    /// "Don't move files to the Recycle Bin": every delete there is for good.
+    /// "Don't move files to the Recycle Bin", for this drive or by a policy (`off_by_policy`):
+    /// every delete there is for good.
     Off,
     /// The volume's settings could not be read: whether an item would be kept is not known.
     Unknown,
 }
 
+/// A number in the registry (read only), None when it is not there.
+fn reg_dword(root: windows_sys::Win32::System::Registry::HKEY, key: &str, value: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RRF_RT_REG_DWORD, RegGetValueW};
+    let (k, v) = (crate::host::wide(key), crate::host::wide(value));
+    let mut data = 0u32;
+    let mut size = 4u32;
+    // SAFETY: a NUL-ended key and value name, a DWORD and its size.
+    (unsafe { RegGetValueW(root, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut data as *mut u32).cast(), &mut size) } == 0).then_some(data)
+}
+
+/// Whether the policy "Do not move deleted files to the Recycle Bin" is set, for this user or for
+/// the PC: it switches every drive's bin off, whatever the drive's own settings say. `read`:
+/// `reg_dword`.
+fn off_by_policy(read: &dyn Fn(windows_sys::Win32::System::Registry::HKEY, &str, &str) -> Option<u32>) -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|root| read(root, "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "NoRecycleFiles").is_some_and(|v| v != 0))
+}
+
 /// The Recycle Bin settings of the volume `path` is on (`Bin`).
 pub fn bin_of(path: &Path) -> Bin {
     use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+    if off_by_policy(&reg_dword) {
+        return Bin::Off;
+    }
     let p = crate::host::wide_path(path);
     let mut root = vec![0u16; 1024];
     if unsafe { GetVolumePathNameW(p.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
@@ -202,14 +224,8 @@ pub fn bin_of(path: &Path) -> Bin {
     if guid.len() != 38 || !guid[1..37].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return Bin::Unknown;
     }
-    let key = crate::host::wide(&format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{guid}"));
-    let dword = |value: &str| -> Option<u32> {
-        let v = crate::host::wide(value);
-        let mut data = 0u32;
-        let mut size = 4u32;
-        // SAFETY: a NUL-ended key and value name, a DWORD and its size.
-        (unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut data as *mut u32).cast(), &mut size) } == 0).then_some(data)
-    };
+    let key = format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{guid}");
+    let dword = |value: &str| reg_dword(HKEY_CURRENT_USER, &key, value);
     match (dword("NukeOnDelete"), dword("MaxCapacity")) {
         (Some(1), _) => Bin::Off,
         (Some(0), Some(mb)) => {
