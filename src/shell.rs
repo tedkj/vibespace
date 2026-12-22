@@ -202,18 +202,39 @@ fn off_by_policy(read: &dyn Fn(windows_sys::Win32::System::Registry::HKEY, &str,
     [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|root| read(root, "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "NoRecycleFiles").is_some_and(|v| v != 0))
 }
 
-/// The Recycle Bin settings of the volume `path` is on (`Bin`).
+/// The root of the volume `path` is on, NUL-ended.
+fn volume_root(path: &Path) -> Option<Vec<u16>> {
+    let p = crate::host::wide_path(path);
+    let mut root = vec![0u16; 1024];
+    // SAFETY: a NUL-ended path, a buffer and its length.
+    (unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(p.as_ptr(), root.as_mut_ptr(), root.len() as u32) } != 0).then_some(root)
+}
+
+/// The Recycle Bin settings of the volume `path` is on (`Bin`), and what is in that bin now.
 pub fn bin_of(path: &Path) -> Bin {
-    use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
+    match (bin_settings(path), volume_root(path)) {
+        (Bin::Takes { max_bytes, .. }, Some(root)) => {
+            let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, i64Size: 0, i64NumItems: 0 };
+            // SAFETY: the volume's root, NUL-ended, and a sized struct.
+            if unsafe { SHQueryRecycleBinW(root.as_ptr(), &mut q) } < 0 || q.i64Size < 0 {
+                return Bin::Unknown;
+            }
+            Bin::Takes { max_bytes, used_bytes: q.i64Size as u64 }
+        }
+        (b, _) => b,
+    }
+}
+
+/// `bin_of` by the settings alone (`used_bytes` 0): what is in the bin is not asked, which takes
+/// long for a full one.
+pub fn bin_settings(path: &Path) -> Bin {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
     if off_by_policy(&reg_dword) {
         return Bin::Off;
     }
-    let p = crate::host::wide_path(path);
-    let mut root = vec![0u16; 1024];
-    if unsafe { GetVolumePathNameW(p.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
-        return Bin::Unknown;
-    }
+    let Some(root) = volume_root(path) else { return Bin::Unknown };
     let mut name = [0u16; 64];
     if unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32) } == 0 {
         return Bin::Unknown;
@@ -228,15 +249,7 @@ pub fn bin_of(path: &Path) -> Bin {
     let dword = |value: &str| reg_dword(HKEY_CURRENT_USER, &key, value);
     match (dword("NukeOnDelete"), dword("MaxCapacity")) {
         (Some(1), _) => Bin::Off,
-        (Some(0), Some(mb)) => {
-            use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
-            let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, i64Size: 0, i64NumItems: 0 };
-            // SAFETY: the volume's root, NUL-ended, and a sized struct.
-            if unsafe { SHQueryRecycleBinW(root.as_ptr(), &mut q) } < 0 || q.i64Size < 0 {
-                return Bin::Unknown;
-            }
-            Bin::Takes { max_bytes: u64::from(mb) << 20, used_bytes: q.i64Size as u64 }
-        }
+        (Some(0), Some(mb)) => Bin::Takes { max_bytes: u64::from(mb) << 20, used_bytes: 0 },
         _ => Bin::Unknown,
     }
 }

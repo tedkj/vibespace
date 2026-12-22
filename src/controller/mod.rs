@@ -40,6 +40,9 @@ pub trait Shell: Send + Sync {
     fn open(&self, path: &Path) -> Result<(), String>;
     fn reveal(&self, path: &Path) -> Result<(), String>;
     fn recycle(&self, paths: &[PathBuf]) -> Result<(), crate::shell::Refusal>;
+    /// Whether the Recycle Bin of the drive `path` is on is on, and how much it holds at most
+    /// (how full it is now is not asked: Windows makes room itself).
+    fn bin(&self, path: &Path) -> crate::shell::Bin;
 }
 
 /// The real one: Explorer, the default programs, the Recycle Bin (its prompts owned by the window).
@@ -56,6 +59,9 @@ impl Shell for RealShell {
     }
     fn recycle(&self, paths: &[PathBuf]) -> Result<(), crate::shell::Refusal> {
         crate::shell::recycle(paths, self.owner.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    fn bin(&self, path: &Path) -> crate::shell::Bin {
+        crate::shell::bin_settings(path)
     }
 }
 
@@ -218,6 +224,9 @@ struct State {
     confirm: Vec<u32>,
     /// The tree `confirm`'s node numbers belong to (`tree_gen` when the question was asked).
     confirm_gen: u64,
+    /// The bin is off, or too small for one of `confirm`'s items: what goes may be deleted for
+    /// good (Windows asks), so it is not said to be in the bin afterwards.
+    confirm_lost: bool,
     recycling: bool,
     shell_pending: usize,
     saving: bool,
@@ -325,6 +334,7 @@ impl App {
                 menu: Vec::new(),
                 confirm: Vec::new(),
                 confirm_gen: 0,
+                confirm_lost: false,
                 recycling: false,
                 shell_pending: 0,
                 saving: false,

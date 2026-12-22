@@ -385,8 +385,16 @@ impl App {
                 if unread == 1 { "it" } else { "them" }
             ));
         }
+        // What the bin cannot take is not promised back.
+        let lost = match self.shell.bin(&t.path(items[0])) {
+            crate::shell::Bin::Off => Some(format!("The Recycle Bin is switched off for this drive: Windows deletes {} for good, so nothing can be put back.", if items.len() == 1 { "this" } else { "these" })),
+            crate::shell::Bin::Takes { max_bytes, .. } if items.iter().any(|&n| t.node(n).size.max(t.node(n).alloc) > max_bytes) => {
+                Some(format!("{} too big for this drive's Recycle Bin: Windows asks you, and if you say yes it is deleted for good.", if items.len() == 1 { "This is" } else { "Some of this is" }))
+            }
+            _ => None,
+        };
         note.push_str(&if synced == 0 {
-            "Nothing is deleted for good: it can be put back from the Recycle Bin, and the space comes back once the bin is emptied.".to_string()
+            lost.clone().unwrap_or_else(|| "Nothing is deleted for good: it can be put back from the Recycle Bin, and the space comes back once the bin is emptied.".into())
         } else {
             let (who, it) = if items.len() == 1 {
                 ("This is".to_string(), "it")
@@ -395,10 +403,8 @@ impl App {
             } else {
                 (format!("{} of these are", format::count(synced)), "them")
             };
-            format!(
-                "{who} kept in step with the cloud (OneDrive): deleting {it} here deletes {it} from the cloud and every other device too. {} can still be put back from this PC's Recycle Bin, and the space comes back once the bin is emptied.",
-                if it == "it" { "It" } else { "They" }
-            )
+            let back = lost.clone().unwrap_or_else(|| format!("{} can still be put back from this PC's Recycle Bin, and the space comes back once the bin is emptied.", if it == "it" { "It" } else { "They" }));
+            format!("{who} kept in step with the cloud (OneDrive): deleting {it} here deletes {it} from the cloud and every other device too. {back}")
         });
         if !left.is_empty() {
             note.push_str(&format!(" Left out: {}, which {}.", list_names(&left), online_why(left.len())));
@@ -408,6 +414,7 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.confirm = items;
             st.confirm_gen = st.tree_gen;
+            st.confirm_lost = lost.is_some();
         }
         ui.set_recycle_what(what.into());
         ui.set_recycle_total(total.into());
@@ -499,12 +506,15 @@ impl App {
         // Refused before anything moved: a folder that stayed lost nothing.
         let nothing_went = result.as_ref().is_err_and(|r| r.nothing_went);
         self.st.borrow_mut().recycling = false;
+        // The question's own (no other is asked while the bin is at work).
+        let lost = self.st.borrow().confirm_lost;
         let Some(tree) = self.view.borrow().tree.clone() else { return };
         if tree_gen != self.st.borrow().tree_gen {
             // Another scan is on screen now: its nodes are not these. Say what went, nothing more.
             let n = fates.iter().filter(|&f| *f == Fate::Moved).count() as u64;
             if n > 0 {
-                self.toast(format!("Moved {} to the Recycle Bin", format::plural(n, "item", "items")), ToastKind::Ok);
+                let what = format::plural(n, "item", "items");
+                self.toast(if lost { format!("Removed {what}") } else { format!("Moved {what} to the Recycle Bin") }, ToastKind::Ok);
             }
             self.push_all();
             return;
@@ -589,7 +599,11 @@ impl App {
         let moved = moved.len() as u64;
         if moved > 0 {
             let what = if moved == 1 { "1 item".to_string() } else { format!("{} items", format::count(moved)) };
-            let mut text = format!("Moved {what} to the Recycle Bin: {} on disk, back once the bin is emptied", format::bytes(freed));
+            let mut text = if lost {
+                format!("Removed {what}: {} on disk. What the Recycle Bin could not take is deleted for good", format::bytes(freed))
+            } else {
+                format!("Moved {what} to the Recycle Bin: {} on disk, back once the bin is emptied", format::bytes(freed))
+            };
             if held_n > 0 {
                 let (has, its) = if held_n == 1 { ("has", "its") } else { ("have", "their") };
                 text.push_str(&format!(
