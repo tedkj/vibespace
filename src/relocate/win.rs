@@ -498,52 +498,6 @@ pub fn set_dacl(p: &Path, sddl: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether two folders' permissions (SDDL as `dacl` reads them) hold the same entries in the same
-/// order, whether each entry is inherited or the folder's own aside, and whether they are
-/// protected aside: the copy a move made has its original's entries as its own (`copy_dacl`).
-pub fn same_entries(a: &str, b: &str) -> bool {
-    match (dacl_entries(a), dacl_entries(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => false,
-    }
-}
-
-/// The entries of a DACL's SDDL (`D:` and its marks, then `(...)` each, a conditional one with
-/// parentheses inside), each with its inherited mark (`ID`) taken out. None when it is not one.
-fn dacl_entries(sddl: &str) -> Option<Vec<String>> {
-    let rest = sddl.strip_prefix("D:")?;
-    let at = rest.find('(').unwrap_or(rest.len());
-    let (marks, aces) = rest.split_at(at);
-    if !marks.chars().all(|c| c.is_ascii_uppercase()) {
-        return None;
-    }
-    let mut out = Vec::new();
-    let (mut depth, mut start) = (0usize, 0usize);
-    for (i, c) in aces.char_indices() {
-        match c {
-            '(' => {
-                if depth == 0 {
-                    start = i + 1;
-                }
-                depth += 1;
-            }
-            ')' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    let mut fields: Vec<String> = aces[start..i].split(';').map(str::to_string).collect();
-                    let flags = fields.get(1)?.clone();
-                    let kept: Vec<&str> = (0..flags.len()).step_by(2).filter_map(|k| flags.get(k..k + 2)).filter(|f| *f != "ID").collect();
-                    fields[1] = kept.concat();
-                    out.push(fields.join(";"));
-                }
-            }
-            _ if depth == 0 => return None,
-            _ => {}
-        }
-    }
-    (depth == 0).then_some(out)
-}
-
 /// Put the source folder's permissions on the new folder, protected (they no longer come from
 /// the destination's parent): what is created in it afterwards inherits them.
 pub fn copy_dacl(src: &Path, dst: &Path) -> io::Result<()> {

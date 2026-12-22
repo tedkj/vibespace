@@ -1436,20 +1436,6 @@ fn move_back_as(fs: &dyn Fs, env: &Env, rec: &Record, bound: bool, stop: &Atomic
     let beat = Beat::new(progress, plan.bytes);
     let mut rec = rec;
     let (src, target, staging, taside) = (rec.source(), rec.target(), rec.staging(), rec.target_aside());
-    // A portable copy's journal is on the stick, where whoever holds it could write in other
-    // permissions: the ones it names go on the folder only when they are the entries the move gave
-    // the copy (as every journal this PC's moves wrote has them). A copy with no permissions of
-    // its own (a FAT drive), or one they cannot be read from, is as before: nothing to compare.
-    if env.journal_on_stick
-        && let Some(d) = &rec.dacl
-        && let Ok(Some(copy)) = fs.dacl(&target)
-        && !win::same_entries(d, &copy)
-    {
-        return Err(Failed {
-            why: format!("Nothing was moved back: the permissions in its journal are not the ones the move gave {}, so the journal on the stick may have been changed (or the copy's permissions were changed since)", show(&target)),
-            kept: false,
-        });
-    }
     rec.phase = Phase::BackCopying;
     rec.staging_ident = None;
     write(j, &rec).map_err(|e| Failed { why: format!("Nothing was moved back: {e}"), kept: false })?;
@@ -1467,10 +1453,17 @@ fn move_back_as(fs: &dyn Fs, env: &Env, rec: &Record, bound: bool, stop: &Atomic
         return Err(rollback(fs, j, &rec, e, true));
     }
     fs.checkpoint("staging");
-    // The folder's own permissions as they were before the move, before anything goes in it.
-    if let Some(d) = &rec.dacl
-        && let Err(e) = fs.set_dacl(&staging, d)
-    {
+    // The folder's own permissions as they were before the move, before anything goes in it. A
+    // portable copy's journal is on the stick, where whoever holds it could write in others or
+    // take them out: there the folder gets the ones the copy has now, whatever the journal says. A
+    // copy without any (a FAT drive keeps none) leaves the folder those of the folder it is in.
+    let bare = env.journal_on_stick && matches!(fs.dacl(&target), Ok(None));
+    let put = match &rec.dacl {
+        _ if env.journal_on_stick => fs.copy_dacl(&target, &staging),
+        Some(d) => fs.set_dacl(&staging, d),
+        None => Ok(()),
+    };
+    if let Err(e) = put {
         return Err(rollback(fs, j, &rec, format!("Its permissions could not be put back ({})", win::describe(&e)), true));
     }
     fs.copy_dir_attributes(&target, &staging);
@@ -1525,7 +1518,10 @@ fn move_back_as(fs: &dyn Fs, env: &Env, rec: &Record, bound: bool, stop: &Atomic
         return Err(rollback(fs, j, &back, format!("The link at {} could not be removed ({})", show(&src), win::describe(&e)), true));
     }
     fs.checkpoint("unlinked");
-    let notes = finish_back(fs, j, &rec, false).map_err(|e| Failed { why: format!("{e}; the journal keeps it, and VibeSpace offers to finish it"), kept: true })?;
+    let mut notes = finish_back(fs, j, &rec, false).map_err(|e| Failed { why: format!("{e}; the journal keeps it, and VibeSpace offers to finish it"), kept: true })?;
+    if bare {
+        notes.push("the copy had no permissions of its own, so the folder now has those of the folder it is in".into());
+    }
     fs.checkpoint("back-done");
     Ok(notes)
 }

@@ -41,8 +41,7 @@ pub struct Env {
     /// own. None: not known, and no drive's are.
     pub windows_drive: Option<String>,
     /// A portable copy's journal (`per_pc`): it is on the stick, where whoever holds it can change
-    /// it, so Move back puts the permissions it names on the folder only when they are the ones
-    /// the move gave the copy.
+    /// it, so Move back takes the folder's permissions from the copy, never from the journal.
     pub journal_on_stick: bool,
 }
 
