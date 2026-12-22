@@ -242,12 +242,13 @@ impl App {
                 }
                 let Some(d) = self.cursor_folder() else { return };
                 // Listing an online-only folder makes OneDrive fetch it: a scan never lists one,
-                // and neither does a rescan.
-                if let Some(name) = self.with_tree(|t| t.node(d).has(tree::ONLINE).then(|| t.name(d))).flatten() {
-                    self.toast(format!("{name} is online only: in the cloud (OneDrive), not on this PC. VibeSpace does not list it, so OneDrive does not fetch it"), ToastKind::Info);
-                    return;
+                // and neither does a rescan. It may be on this PC by now, which only the listing
+                // of the folder it is in says: that one is read again.
+                let online = self.with_tree(|t| (t.node(d).has(tree::ONLINE) && t.node(d).parent != NONE).then(|| (t.name(d), t.node(d).parent))).flatten();
+                if let Some((name, _)) = &online {
+                    self.toast(format!("{name} was online only (in the cloud, OneDrive), so the folder it is in is read again. {name} is listed only if it is on this PC now, so OneDrive does not fetch it"), ToastKind::Info);
                 }
-                self.start_rescan(vec![d]);
+                self.start_rescan(vec![online.map_or(d, |o| o.1)]);
             }
             Action::Recycle => self.ask_recycle(),
             Action::Move => self.ask_move(),
