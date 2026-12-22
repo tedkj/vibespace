@@ -880,6 +880,9 @@ impl App {
             }
             st.stats_stale = true;
         }
+        if r.rescan.is_some() {
+            self.follow_rescan();
+        }
         self.refresh_rows();
         self.refresh_stats();
         self.repaint_map();
@@ -992,8 +995,8 @@ impl App {
                         let went: Vec<u32> = dirs.into_iter().filter(|&d| done.gone.contains(&d) && !t.has_children(d) && d != 0).collect();
                         t.remove(&went);
                     }
-                    self.fix_selection();
                 }
+                self.follow_rescan();
             }
             None => {
                 let failed = done.root_error.clone();

@@ -518,7 +518,7 @@ impl App {
                 if n as usize >= t.nodes.len() || t.node(n).has(tree::GONE) {
                     continue;
                 }
-                let dir = t.node(n).is_dir();
+                let (dir, p) = (t.node(n).is_dir(), t.node(n).parent);
                 match f {
                     Fate::Moved => {
                         moved.push(n);
@@ -533,15 +533,17 @@ impl App {
                             Fate::Unknown(e) => unknown.push((t.name(n), e.clone())),
                             _ => stayed.push(t.name(n)),
                         }
-                        // Part of a folder may have gone: read it again rather than guess.
+                        // Part of a folder may have gone: read it again rather than guess. A link
+                        // is never read through: the folder it is in is.
                         if dir && !nothing_went {
-                            rescan.push(n);
+                            rescan.push(if t.node(n).has(tree::LINK) { p } else { n });
                         }
                     }
                     Fate::Changed => {
+                        // The folder it is in, whose listing alone says what the item is now: its
+                        // id, and whether it is a link or online only (neither is read into).
                         changed.push(t.name(n));
-                        let p = t.node(n).parent;
-                        rescan.push(if dir || p == NONE { n } else { p });
+                        rescan.push(if p == NONE { n } else { p });
                     }
                     Fate::Drive => drives.push(t.name(n)),
                 }

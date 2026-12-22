@@ -466,6 +466,26 @@ impl App {
         self.file_model.reset();
     }
 
+    /// After a rescan: the item under the cursor, read again with the folder it is in, is another
+    /// node now. The cursor (and the selection there) goes on to it, found by its exact path; what
+    /// is not there any more goes as in `fix_selection`.
+    pub(super) fn follow_rescan(self: &std::rc::Rc<Self>) {
+        {
+            let mut v = self.view.borrow_mut();
+            let Some(tree) = v.tree.clone() else { return };
+            let t = tree.read().unwrap();
+            if let Some(c) = v.cursor.filter(|&c| t.node(c).has(tree::GONE))
+                && let Some(n) = t.find(&t.path(c)).filter(|&n| t.path_units(n) == t.path_units(c))
+            {
+                if v.sel.remove(&c) {
+                    v.sel.insert(n);
+                }
+                v.cursor = Some(n);
+            }
+        }
+        self.fix_selection();
+    }
+
     /// After things went (recycled, rescanned away): the selection keeps what is still there,
     /// the cursor goes to the nearest live ancestor.
     pub(super) fn fix_selection(self: &std::rc::Rc<Self>) {
