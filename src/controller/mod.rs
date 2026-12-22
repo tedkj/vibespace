@@ -985,6 +985,11 @@ impl App {
                 if let Some(e) = &done.root_error {
                     self.toast(e.clone(), ToastKind::Error);
                 }
+                // The free space the scan asked at its end, when the drive answered.
+                if done.volume.free.is_some() {
+                    let mut st = self.st.borrow_mut();
+                    (st.volume.free, st.volume.total) = (done.volume.free, done.volume.total.or(st.volume.total));
+                }
                 // A rescanned folder that went (not found, its own folder answering) is taken
                 // out (its parent shrinks); one that could not be read for another reason (a
                 // share's hiccup) stays, marked: unknown is not gone.
