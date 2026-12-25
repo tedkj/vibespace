@@ -1445,9 +1445,13 @@ fn move_back_as(fs: &dyn Fs, env: &Env, rec: &Record, bound: bool, stop: &Atomic
     }
     // Its creation time before its identity is journaled (see `move_folder`).
     let times = fs.copy_dir_times(&target, &staging);
-    rec.staging_ident = fs.item(&staging, false).ok().map(|i| i.ident);
+    // Recovery must be able to recognize the copied folder before the link can go.
+    rec.staging_ident = fs.item(&staging, false).ok().filter(|i| i.dir && i.tag.is_none() && i.ident.same(&i.ident)).map(|i| i.ident);
     if let Err(e) = times {
         return Err(rollback(fs, j, &rec, format!("The folder's times could not be carried ({})", win::describe(&e)), true));
+    }
+    if rec.staging_ident.is_none() {
+        return Err(rollback(fs, j, &rec, format!("{} could not be identified", show(&staging)), true));
     }
     if let Err(e) = write(j, &rec) {
         return Err(rollback(fs, j, &rec, e, true));
