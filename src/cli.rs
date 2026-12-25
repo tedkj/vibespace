@@ -2346,12 +2346,13 @@ fn recycle_history(a: &RecycleArgs, plans: &guard::OwnFolder) -> Outcome<Res> {
         Err(e) => return Outcome::fail(Failure::refused("VibeSpace's plans folder could not be listed.", e.word())),
     };
     let ids_with = |suffix: &str| -> Vec<String> { listing.entries.iter().filter(|e| e.is_plain_file()).filter_map(|e| e.name.to_str().and_then(|n| n.strip_suffix(suffix)).filter(|id| is_plan_id(id)).map(str::to_string)).collect() };
-    let done_ids = ids_with(".done");
-    let mut rows: Vec<HistoryRow> = done_ids
+    let mut rows: Vec<HistoryRow> = ids_with(".done")
         .iter()
         .filter_map(|id| read(id))
         .map(|d| HistoryRow { plan_id: d.id, state: "done", at: u32::try_from(d.at).ok().and_then(rfc3339), moved: Some(d.moved), not_moved: Some(d.not_moved), moved_bytes: Some(d.moved_bytes) })
         .collect();
+    // A torn or unreadable outcome must not hide the marker that the apply began.
+    let done_ids: std::collections::HashSet<_> = rows.iter().map(|r| r.plan_id.clone()).collect();
     for id in ids_with(".applied").into_iter().filter(|id| !done_ids.contains(id)) {
         let at = plan_time(&id).map(|ms| (ms / 1000) as u32).and_then(rfc3339);
         rows.push(HistoryRow { plan_id: id, state: "interrupted", at, moved: None, not_moved: None, moved_bytes: None });
