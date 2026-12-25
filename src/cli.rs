@@ -608,7 +608,7 @@ fn line(p: &core::Parsed) -> Result<Line, Usage> {
                 Step::Apply if targets.len() != 1 || !targets[0].to_str().is_some_and(is_plan_id) => {
                     return Err(core::usage(&APP, cmd, "recycle apply takes one plan id, as recycle plan gave it.", targets.first().map(OsString::as_os_str)));
                 }
-                Step::History if !targets.is_empty() => return Err(core::usage(&APP, cmd, "recycle history takes nothing after it.", Some(&targets[0]))),
+                Step::History if targets.len() > 1 || targets.first().is_some_and(|t| !t.to_str().is_some_and(is_plan_id)) => return Err(core::usage(&APP, cmd, "recycle history takes nothing or one plan id.", Some(&targets[0]))),
                 _ => {}
             }
             Command::Recycle(RecycleArgs { step, targets, limit: number("--limit") as usize })
@@ -1665,12 +1665,12 @@ const RECYCLE: Cmd = Cmd {
             ty: Type::Text("path or plan id"),
             required: false,
             many: true,
-            meaning: "plan: the files and folders to move to the Recycle Bin (1 to 1000), each exactly as named, on a fixed drive of this PC. apply: the plan's id, exactly as plan gave it. history: nothing.",
+            meaning: "plan: the files and folders to move to the Recycle Bin (1 to 1000), each exactly as named, on a fixed drive of this PC. apply: the plan's id, exactly as plan gave it. history accepts a plan id to show the saved outcome of each item.",
         },
     ],
-    options: &[core::limit(1, 1000, MOVES_LIMIT as u64, "How many items (plan, apply) or applies (history, newest first) are listed at most.")],
+    options: &[core::limit(1, 1000, MOVES_LIMIT as u64, "How many items or earlier applies to list. Use 1000 to see every item of a plan.")],
     examples: &["recycle plan D:\\Downloads\\old.iso \"D:\\Videos\\2019\"", "recycle apply 001764000000000-01234-0123456789abcdef01234567", "recycle history --limit 10"],
-    result: "plan: summary (counts and sizes in plain words, never a name), plan_id (it carries a check of the saved plan: apply refuses a plan file that is not byte for byte the one it names), expires (local time with its offset: apply refuses the plan after it), ready (true when at least one item can go), items [ { path, kind (file or folder), bytes, on_disk_bytes, files, folders, synced, unread_folders } ], items_total, refused [ { path, state } ] (not in the plan, with why: state_values), refused_total, totals { items, bytes, on_disk_bytes, files, folders }, synced (items kept in step with the cloud: deleting them here deletes them from the cloud and every other device too, as the window warns), unread_folders (folders inside whose contents the scanner could not read: the totals may be low), more. apply: summary (an item deleted for good is said first), plan_id, items [ { path, fate, state } ] (fate of fate_values; state: the guard's or VibeSpace's word beside not_checked), moved, moved_bytes (what the Recycle Bin rule counted for the items moved: a file's size, a folder's size or size on disk, whichever is larger; not what the drive gets back), deleted_for_good, history_saved (false: the outcome could not be kept for history), more. history: summary, applies [ { plan_id, state (done, or interrupted: applied but no outcome was kept), at, moved, not_moved, moved_bytes } ], applies_total, more. on_disk_bytes is null for a file (the folder scan counts it). A path is the item's exact path as found on disk.",
+    result: "plan: summary (counts and sizes in plain words, never a name), plan_id (it carries a check of the saved plan: apply refuses a plan file that is not byte for byte the one it names), expires (local time with its offset: apply refuses the plan after it), ready (true when at least one item can go), items [ { path, kind (file or folder), bytes, on_disk_bytes, files, folders, synced, unread_folders } ], items_total, refused [ { path, state } ] (not in the plan, with why: state_values), refused_total, totals { items, bytes, on_disk_bytes, files, folders }, synced (items kept in step with the cloud: deleting them here deletes them from the cloud and every other device too, as the window warns), unread_folders (folders inside whose contents the scanner could not read: the totals may be low), more. apply: summary (an item deleted for good is said first), plan_id, items [ { path, fate, state } ] (fate of fate_values; state: the guard's or VibeSpace's word beside not_checked), moved, moved_bytes (what the Recycle Bin rule counted for the items moved: a file's size, a folder's size or size on disk, whichever is larger; not what the drive gets back), deleted_for_good, history_saved (false: the outcome could not be kept for history), more. history with a plan id returns the saved apply result. A shortened list shows permanent deletions first, followed by other exceptions. history without an id: summary, applies [ { plan_id, state (done, or interrupted: applied but no outcome was kept), at, moved, not_moved, moved_bytes } ], applies_total, more. on_disk_bytes is null for a file (the folder scan counts it). A path is the item's exact path as found on disk.",
     notes: &[
         "Everything goes to this user's Recycle Bin on the item's own drive, where it can be put back from, and the space comes back once the bin is emptied, as in the window. Only fixed drives of this PC, judged by the path's text before anything is opened (a removable, network or mapped drive has no Recycle Bin: no_recycle_bin). Windows itself would delete an item for good, without asking, when the bin cannot take it; so an item is refused before Windows is asked when the bin is switched off (on that drive, or by a policy) or its settings cannot be read (would_delete_for_good), or when the item (with the others going to the same bin) is bigger than the room left in that bin (no_room_in_bin: empty the bin first; a file with several names in a folder, hard links, counts there once for each name, though the totals shown count it once). That is stricter than Windows, which makes room by deleting the oldest items in the bin for good; VibeSpace never lets older items go to make room. At apply each folder is scanned again and its size now is what counts. Online-only items (OneDrive files that are not on this PC), and folders holding one, are left out (online_only), as the window leaves them out.",
         "apply moves an item only while it is still the one the plan saw (the same drive and file id, the same time and size for a file, the same size and counts for a folder): one that changed is left (changed), one deleted meanwhile is already_gone. Right before Windows acts on each item it is checked once more by its file id; an item Windows offers that is not one of those sent is refused (not_sent). Between a folder's scan at apply and Windows' move there is an instant nothing can close: a file put into the folder then goes to the Recycle Bin with the folder, unreported. If that makes the folder bigger than the room left in its bin but still not bigger than the whole bin, Windows deletes older items in that bin for good to make room, and that is not reported; only a folder bigger than the whole bin is itself deleted for good (deleted_for_good). What happened is what Windows reports for each item: moved when it made the item's copy in the Recycle Bin; deleted_for_good when it removed the item without one (ok false, said first: with the checks above it happens only in that instant, and is reported when it does). A plan is applied once. There is no undo command: the Recycle Bin is the undo, as in the window. Links and junctions are never followed and are not moved (link); a name ending in a dot or a space cannot be reached by Windows' shell (odd_name).",
@@ -1691,7 +1691,7 @@ pub enum Step {
 #[derive(Debug, PartialEq)]
 pub struct RecycleArgs {
     pub step: Step,
-    /// plan: the items exactly as given; apply: the plan id.
+    /// plan: the items exactly as given; apply and (optionally) history: the plan id.
     pub targets: Vec<OsString>,
     pub limit: usize,
 }
@@ -1782,6 +1782,9 @@ struct DoneFile {
     moved: u64,
     not_moved: u64,
     moved_bytes: u64,
+    /// Older applies kept the counts alone.
+    #[serde(default)]
+    items: Vec<FateRow>,
 }
 
 #[derive(Serialize)]
@@ -1831,13 +1834,26 @@ struct RecyclePlanResult {
     more: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct FateRow {
     path: String,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     lossy: bool,
-    fate: &'static str,
-    state: Option<&'static str>,
+    fate: String,
+    state: Option<String>,
+}
+
+/// Keep plan order when everything fits. Otherwise show permanent deletions first.
+fn limited_fates(mut rows: Vec<FateRow>, limit: usize) -> Vec<FateRow> {
+    if rows.len() > limit {
+        rows.sort_by_key(|r| match r.fate.as_str() {
+            "deleted_for_good" => 0,
+            "moved" => 2,
+            _ => 1,
+        });
+        rows.truncate(limit);
+    }
+    rows
 }
 
 #[derive(Serialize)]
@@ -2270,19 +2286,19 @@ fn recycle_apply(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Out
     let moved = fates.iter().filter(|f| f.0 == "moved").count() as u64;
     let nuked = fates.iter().filter(|f| f.0 == "deleted_for_good").count() as u64;
     let not_moved = plan.items.len() as u64 - moved;
-    let done = DoneFile { id: id.clone(), at: (now_ms() / 1000) as u64, moved, not_moved, moved_bytes };
-    let history_saved = plans.write(&format!("{id}.done"), &serde_json::to_vec_pretty(&done).unwrap_or_default(), false).is_ok();
     let limit = a.limit;
-    let rows = plan
+    let items = plan
         .items
         .iter()
         .zip(&fates)
-        .take(limit)
         .map(|(it, f)| {
             let (path, lossy) = shown(&shown_path(&it.path));
-            FateRow { path, lossy, fate: f.0, state: f.1 }
+            FateRow { path, lossy, fate: f.0.to_string(), state: f.1.map(str::to_string) }
         })
         .collect();
+    let done = DoneFile { id: id.clone(), at: (now_ms() / 1000) as u64, moved, not_moved, moved_bytes, items };
+    let history_saved = serde_json::to_vec(&done).is_ok_and(|b| plans.write(&format!("{id}.done"), &b, false).is_ok());
+    let rows = limited_fates(done.items, limit);
     use crate::format::{bytes, plural};
     let mut said = Vec::new();
     if nuked > 0 {
@@ -2296,14 +2312,16 @@ fn recycle_apply(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Out
     }
     if !history_saved {
         said.push("This outcome could not be kept for recycle history.".into());
+    } else if plan.items.len() > limit {
+        said.push(format!("For every item, run recycle history {id} --limit 1000."));
     }
     let res = Res::RecycleApply(RecycleApplyResult { summary: said.join(" "), plan_id: id, items: rows, moved, moved_bytes, deleted_for_good: nuked, history_saved, more: plan.items.len() > limit });
     if nuked > 0 {
-        let f = Failure::new("partial", "Windows deleted at least one item for good instead of moving it to the Recycle Bin; items says which.");
+        let f = Failure::new("partial", "Windows deleted at least one item for good instead of moving it to the Recycle Bin. Permanent deletions come first in a shortened list.");
         return Outcome { result: Some(res), error: Some(f) };
     }
     if not_moved > 0 {
-        let f = Failure::new("partial", "Some items of the plan were not moved to the Recycle Bin; items says which and why.");
+        let f = Failure::new("partial", "Some items of the plan were not moved to the Recycle Bin. See the item results for details.");
         return Outcome { result: Some(res), error: Some(f) };
     }
     Outcome::ok(res)
@@ -2313,6 +2331,16 @@ fn recycle_apply(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Out
 /// parsed; one that is not VibeSpace's is skipped), and every plan marked applied that has none
 /// (`interrupted`: the apply did not get to keep its outcome), newest first.
 fn recycle_history(a: &RecycleArgs, plans: &guard::OwnFolder) -> Outcome<Res> {
+    let read = |id: &str| plans.read_capped(&format!("{id}.done"), PLAN_CAP).ok().and_then(|b| serde_json::from_slice::<DoneFile>(&b).ok()).filter(|d| d.id == id && d.items.len() <= RECYCLE_MAX);
+    if let Some(id) = a.targets.first().and_then(|t| t.to_str()) {
+        let Some(d) = read(id).filter(|d| !d.items.is_empty()) else {
+            return Outcome::fail(Failure::new("not_found", "No item results are available for that plan. Older versions kept only the counts."));
+        };
+        let deleted_for_good = d.items.iter().filter(|r| r.fate == "deleted_for_good").count() as u64;
+        let more = d.items.len() > a.limit;
+        let summary = format!("{} deleted for good. {} moved to the Recycle Bin.", deleted_for_good, d.moved);
+        return Outcome::ok(Res::RecycleApply(RecycleApplyResult { summary, plan_id: d.id, items: limited_fates(d.items, a.limit), moved: d.moved, moved_bytes: d.moved_bytes, deleted_for_good, history_saved: true, more }));
+    }
     let listing = match plans.list(100_000) {
         Ok(l) => l,
         Err(e) => return Outcome::fail(Failure::refused("VibeSpace's plans folder could not be listed.", e.word())),
@@ -2321,7 +2349,7 @@ fn recycle_history(a: &RecycleArgs, plans: &guard::OwnFolder) -> Outcome<Res> {
     let done_ids = ids_with(".done");
     let mut rows: Vec<HistoryRow> = done_ids
         .iter()
-        .filter_map(|id| plans.read_capped(&format!("{id}.done"), 64 * 1024).ok().and_then(|b| serde_json::from_slice::<DoneFile>(&b).ok()).filter(|d| d.id == *id))
+        .filter_map(|id| read(id))
         .map(|d| HistoryRow { plan_id: d.id, state: "done", at: u32::try_from(d.at).ok().and_then(rfc3339), moved: Some(d.moved), not_moved: Some(d.not_moved), moved_bytes: Some(d.moved_bytes) })
         .collect();
     for id in ids_with(".applied").into_iter().filter(|id| !done_ids.contains(id)) {
@@ -2358,7 +2386,7 @@ fn recycle(a: &RecycleArgs, s: &Services, journal_off_pc: bool) -> Outcome<Res> 
     }
     let plans = match guard::own_folder(&s.local_data, &["plans"], a.step == Step::Plan) {
         Ok(p) => p,
-        Err(WalkRefusal::Missing { .. }) if a.step == Step::History => return Outcome::ok(Res::RecycleHistory(RecycleHistoryResult { summary: "Nothing has been moved to the Recycle Bin with VibeSpace's command line.".into(), applies: Vec::new(), applies_total: 0, more: false })),
+        Err(WalkRefusal::Missing { .. }) if a.step == Step::History && a.targets.is_empty() => return Outcome::ok(Res::RecycleHistory(RecycleHistoryResult { summary: "Nothing has been moved to the Recycle Bin with VibeSpace's command line.".into(), applies: Vec::new(), applies_total: 0, more: false })),
         Err(WalkRefusal::Missing { .. }) => {
             let id = a.targets.first().map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
             return Outcome::fail(Failure::new("not_found", "There is no plan with that id: it was never made, or it is more than 30 days old.").with_value(std::ffi::OsStr::new(&id)));
