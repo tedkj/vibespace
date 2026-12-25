@@ -1782,9 +1782,9 @@ struct DoneFile {
     moved: u64,
     not_moved: u64,
     moved_bytes: u64,
-    /// Older applies kept the counts alone.
+    /// Older applies kept the counts alone. An empty list is a recorded outcome too.
     #[serde(default)]
-    items: Vec<FateRow>,
+    items: Option<Vec<FateRow>>,
 }
 
 #[derive(Serialize)]
@@ -2296,9 +2296,9 @@ fn recycle_apply(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Out
             FateRow { path, lossy, fate: f.0.to_string(), state: f.1.map(str::to_string) }
         })
         .collect();
-    let done = DoneFile { id: id.clone(), at: (now_ms() / 1000) as u64, moved, not_moved, moved_bytes, items };
+    let done = DoneFile { id: id.clone(), at: (now_ms() / 1000) as u64, moved, not_moved, moved_bytes, items: Some(items) };
     let history_saved = serde_json::to_vec(&done).is_ok_and(|b| plans.write(&format!("{id}.done"), &b, false).is_ok());
-    let rows = limited_fates(done.items, limit);
+    let rows = limited_fates(done.items.unwrap_or_default(), limit);
     use crate::format::{bytes, plural};
     let mut said = Vec::new();
     if nuked > 0 {
@@ -2331,15 +2331,15 @@ fn recycle_apply(a: &RecycleArgs, s: &Services, plans: &guard::OwnFolder) -> Out
 /// parsed; one that is not VibeSpace's is skipped), and every plan marked applied that has none
 /// (`interrupted`: the apply did not get to keep its outcome), newest first.
 fn recycle_history(a: &RecycleArgs, plans: &guard::OwnFolder) -> Outcome<Res> {
-    let read = |id: &str| plans.read_capped(&format!("{id}.done"), PLAN_CAP).ok().and_then(|b| serde_json::from_slice::<DoneFile>(&b).ok()).filter(|d| d.id == id && d.items.len() <= RECYCLE_MAX);
+    let read = |id: &str| plans.read_capped(&format!("{id}.done"), PLAN_CAP).ok().and_then(|b| serde_json::from_slice::<DoneFile>(&b).ok()).filter(|d| d.id == id && d.items.as_ref().is_none_or(|rows| rows.len() <= RECYCLE_MAX));
     if let Some(id) = a.targets.first().and_then(|t| t.to_str()) {
-        let Some(d) = read(id).filter(|d| !d.items.is_empty()) else {
+        let Some(DoneFile { id, items: Some(items), moved, moved_bytes, .. }) = read(id) else {
             return Outcome::fail(Failure::new("not_found", "No item results are available for that plan. Older versions kept only the counts."));
         };
-        let deleted_for_good = d.items.iter().filter(|r| r.fate == "deleted_for_good").count() as u64;
-        let more = d.items.len() > a.limit;
-        let summary = format!("{} deleted for good. {} moved to the Recycle Bin.", deleted_for_good, d.moved);
-        return Outcome::ok(Res::RecycleApply(RecycleApplyResult { summary, plan_id: d.id, items: limited_fates(d.items, a.limit), moved: d.moved, moved_bytes: d.moved_bytes, deleted_for_good, history_saved: true, more }));
+        let deleted_for_good = items.iter().filter(|r| r.fate == "deleted_for_good").count() as u64;
+        let more = items.len() > a.limit;
+        let summary = format!("{} deleted for good. {} moved to the Recycle Bin.", deleted_for_good, moved);
+        return Outcome::ok(Res::RecycleApply(RecycleApplyResult { summary, plan_id: id, items: limited_fates(items, a.limit), moved, moved_bytes, deleted_for_good, history_saved: true, more }));
     }
     let listing = match plans.list(100_000) {
         Ok(l) => l,
