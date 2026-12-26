@@ -309,13 +309,15 @@ pub fn raw_path(t: &Tree, i: u32) -> String {
     String::from_utf16_lossy(&t.path_units(i))
 }
 
-/// A file name's extension as the Types table groups it: after the last dot, lower case, 1 to
+const MAX_EXTENSION: usize = 16;
+
+/// A file name's extension as the Types table groups it: after the last dot, 1 to
 /// 16 characters of letters, digits and `_-~$+`. Anything else ("Report v1.2 final") has none.
 pub fn extension(name: &[u8]) -> &[u8] {
     match name.iter().rposition(|&c| c == b'.') {
         Some(p) => {
             let e = &name[p + 1..];
-            if (1..=16).contains(&e.len()) && e.iter().all(|c| c.is_ascii_alphanumeric() || b"_-~$+".contains(c)) { e } else { b"" }
+            if (1..=MAX_EXTENSION).contains(&e.len()) && e.iter().all(|c| c.is_ascii_alphanumeric() || b"_-~$+".contains(c)) { e } else { b"" }
         }
         None => b"",
     }
@@ -368,7 +370,6 @@ impl Tree {
             links: Default::default(),
             binned: Default::default(),
         };
-        t.ext_ids.insert(Box::from(&b""[..]), 0);
         let name: Vec<u16> = t.root_wide.clone();
         t.push_node(&name, Entry { attrs: ATTR_DIRECTORY, ..Entry::default() }, NONE);
         t.nodes[0].flags |= PENDING;
@@ -459,14 +460,23 @@ impl Tree {
         d
     }
 
-    fn ext_id(&mut self, name: &[u8]) -> u32 {
-        let e = extension(name).to_ascii_lowercase();
-        if let Some(&id) = self.ext_ids.get(e.as_slice()) {
+    fn ext_id(&mut self, name: std::ops::Range<usize>) -> u32 {
+        // Read the name in place. Only a new extension needs storage of its own.
+        let ext = extension(&self.names[name]);
+        if ext.is_empty() {
+            return 0;
+        }
+        let mut lower = [0; MAX_EXTENSION];
+        for (dst, byte) in lower.iter_mut().zip(ext) {
+            *dst = byte.to_ascii_lowercase();
+        }
+        let key = &lower[..ext.len()];
+        if let Some(&id) = self.ext_ids.get(key) {
             return id;
         }
         let id = self.exts.len() as u32;
-        self.exts.push(String::from_utf8_lossy(&e).into());
-        self.ext_ids.insert(e.into_boxed_slice(), id);
+        self.exts.push(String::from_utf8_lossy(key).into());
+        self.ext_ids.insert(Box::from(key), id);
         id
     }
 
@@ -508,8 +518,7 @@ impl Tree {
             self.dirs.push(Dir { node: i, ..Dir::default() });
             (self.dirs.len() - 1) as u32
         } else {
-            let b = self.names[off..off + len as usize].to_vec();
-            self.ext_id(&b)
+            self.ext_id(off..off + len as usize)
         };
         self.nodes.push(Node {
             size: 0,

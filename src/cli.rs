@@ -1255,7 +1255,9 @@ struct Rows {
 
 /// The subfolders of `d`, largest first by the metric (the tree's total order).
 fn dir_kids(t: &Tree, d: u32, m: Metric) -> Vec<u32> {
-    t.sorted_children(d, m).into_iter().filter(|&c| t.node(c).is_dir()).collect()
+    let mut dirs: Vec<u32> = t.children(d).filter(|&c| t.node(c).is_dir()).collect();
+    dirs.sort_unstable_by(|&a, &b| t.compare(a, b, m));
+    dirs
 }
 
 /// A folder whose subfolders are known and listed: read, not a link.
@@ -1271,17 +1273,17 @@ fn rows(t: &Tree, a: &ScanArgs) -> Rows {
         if k >= a.depth {
             continue;
         }
-        let kids = dir_kids(t, d, a.metric);
-        if kids.is_empty() || a.top == 0 {
-            r.expanded.insert(d);
-            continue;
-        }
-        if left == 0 {
+        // Once the budget is spent only the presence of subfolders matters. A folder
+        // with none still has an empty list of children, even on the last row.
+        if left == 0 && a.top != 0 && t.children(d).any(|c| t.node(c).is_dir()) {
             r.truncated = true;
             continue;
         }
         r.expanded.insert(d);
-        for &c in kids.iter().take(a.top as usize) {
+        if left == 0 || a.top == 0 {
+            continue;
+        }
+        for c in dir_kids(t, d, a.metric).into_iter().take(a.top as usize) {
             if left == 0 {
                 r.truncated = true;
                 break;
