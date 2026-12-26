@@ -34,21 +34,28 @@ impl Rect {
 /// The squarified layout of `values` (largest first; zero and negative values get empty
 /// tiles) in `r`.
 pub fn squarify(values: &[f64], r: Rect) -> Vec<Rect> {
-    let n = values.len();
-    let mut out = vec![Rect { x0: r.x0, y0: r.y0, x1: r.x0, y1: r.y0 }; n];
-    let total: f64 = values.iter().map(|v| v.max(0.0)).sum();
+    let mut out = vec![Rect { x0: r.x0, y0: r.y0, x1: r.x0, y1: r.y0 }; values.len()];
+    rectangles(values.iter().copied(), r, |x| x, |i, x0, y0, x1, y1| out[i] = Rect { x0, y0, x1, y1 });
+    out
+}
+
+/// Emit each rectangle in order. Only the emitted edges are converted (once per shared
+/// edge in a row). Row decisions and the remaining space always use the exact coordinates.
+fn rectangles<T: Copy>(values: impl Iterator<Item = f64> + Clone, r: Rect, edge: impl Fn(f64) -> T, mut emit: impl FnMut(usize, T, T, T, T)) {
+    let total: f64 = values.clone().map(|v| v.max(0.0)).sum();
     if total <= 0.0 || r.w() <= 0.0 || r.h() <= 0.0 {
-        return out;
+        return;
     }
     let scale = r.area() / total;
-    let areas: Vec<f64> = values.iter().map(|v| v.max(0.0) * scale).collect();
+    let areas: Vec<f64> = values.map(|v| v.max(0.0) * scale).collect();
     // The last positive value: the row that holds it takes all that is left.
     let last = areas.iter().rposition(|&a| a > 0.0).unwrap_or(0);
     let mut rest = r;
     let mut i = 0;
     while i <= last {
         if areas[i] <= 0.0 {
-            out[i] = Rect { x0: rest.x0, y0: rest.y0, x1: rest.x0, y1: rest.y0 };
+            let (x, y) = (edge(rest.x0), edge(rest.y0));
+            emit(i, x, y, x, y);
             i += 1;
             continue;
         }
@@ -80,29 +87,30 @@ pub fn squarify(values: &[f64], r: Rect) -> Vec<Rect> {
             // A column on the left, as wide as its area needs (the last one: all that is left).
             let x1 = if final_row { rest.x1 } else { (rest.x0 + sum / rest.h()).min(rest.x1) };
             let mut acc = 0.0;
-            let mut y = rest.y0;
-            for k in i..j {
-                acc += areas[k];
-                let y1 = if k + 1 == j { rest.y1 } else { rest.y0 + rest.h() * (acc / sum) };
-                out[k] = Rect { x0: rest.x0, y0: y, x1, y1 };
+            let (left, right, mut y) = (edge(rest.x0), edge(x1), edge(rest.y0));
+            for (offset, &area) in areas[i..j].iter().enumerate() {
+                let k = i + offset;
+                acc += area;
+                let y1 = edge(if k + 1 == j { rest.y1 } else { rest.y0 + rest.h() * (acc / sum) });
+                emit(k, left, y, right, y1);
                 y = y1;
             }
             rest.x0 = x1;
         } else {
             let y1 = if final_row { rest.y1 } else { (rest.y0 + sum / rest.w()).min(rest.y1) };
             let mut acc = 0.0;
-            let mut x = rest.x0;
-            for k in i..j {
-                acc += areas[k];
-                let x1 = if k + 1 == j { rest.x1 } else { rest.x0 + rest.w() * (acc / sum) };
-                out[k] = Rect { x0: x, y0: rest.y0, x1, y1 };
+            let (top, bottom, mut x) = (edge(rest.y0), edge(y1), edge(rest.x0));
+            for (offset, &area) in areas[i..j].iter().enumerate() {
+                let k = i + offset;
+                acc += area;
+                let x1 = edge(if k + 1 == j { rest.x1 } else { rest.x0 + rest.w() * (acc / sum) });
+                emit(k, x, top, x1, bottom);
                 x = x1;
             }
             rest.y0 = y1;
         }
         i = j;
     }
-    out
 }
 
 /// A tile of the drawn map, in whole pixels: it covers `[x0, x1) x [y0, y1)` (its last column
@@ -148,8 +156,10 @@ pub trait Source {
     fn split(&self, node: u32, big: &dyn Fn(u64) -> bool) -> (Vec<Kid>, u64, usize) {
         let mut kids = self.kids(node);
         let keep = kids.iter().position(|k| !big(k.1)).unwrap_or(kids.len());
-        let rest: Vec<_> = kids.split_off(keep);
-        (kids, rest.iter().map(|k| k.1).sum(), rest.len())
+        let rest = kids[keep..].iter().map(|k| k.1).sum();
+        let count = kids.len() - keep;
+        kids.truncate(keep);
+        (kids, rest, count)
     }
 }
 
@@ -236,20 +246,15 @@ fn place(src: &dyn Source, folder: u32, r: Rect, depth: u8, out: &mut Vec<Tile>)
         }
     }
     let keep = kids.len();
-    let mut values: Vec<f64> = kids.iter().map(|k| k.1 as f64).collect();
-    if rest_n > 0 {
-        values.push(rest as f64);
-    }
-    let rects = squarify(&values, r);
-    for (i, rect) in rects.iter().enumerate() {
-        let (x0, y0, x1, y1) = (rect.x0.round() as i32, rect.y0.round() as i32, rect.x1.round() as i32, rect.y1.round() as i32);
+    let values = kids.iter().map(|k| k.1 as f64).chain((rest_n > 0).then_some(rest as f64));
+    rectangles(values, r, |x| x.round() as i32, |i, x0, y0, x1, y1| {
         // Room for at least one pixel besides the gap.
         if x1 - x0 < 2 || y1 - y0 < 2 {
-            continue;
+            return;
         }
         if i == keep {
             out.push(Tile { x0, y0, x1, y1, node: folder, depth, kind: Kind::Rest, ext: rest_n as u32, value: rest });
-            continue;
+            return;
         }
         let (node, value, is_dir, ext) = kids[i];
         out.push(Tile { x0, y0, x1, y1, node, depth, kind: if is_dir { Kind::Folder } else { Kind::File }, ext, value });
@@ -258,7 +263,7 @@ fn place(src: &dyn Source, folder: u32, r: Rect, depth: u8, out: &mut Vec<Tile>)
             let inner = Rect { x0: (x0 + 1) as f64, y0: (y0 + 1) as f64, x1: (x1 - 1) as f64, y1: (y1 - 1) as f64 };
             place(src, node, inner, depth + 1, out);
         }
-    }
+    });
 }
 
 /// The deepest tile under a pixel.
